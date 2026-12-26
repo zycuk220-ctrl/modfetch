@@ -23,6 +23,7 @@ src/
 │   ├── modrinth.rs  # Modrinth API v2 client: search, files, parse_versions, parse_search
 │   └── curseforge.rs # CurseForge API v1 client: search, files, parse_files, parse_search
 ├── config.rs        # JSON config: load/save, atomic write, platform paths
+├── lang.rs          # i18n: Lang enum, tr/tr_code translation functions
 ├── theme.rs         # Dark/light palettes, Visuals builder, blend()
 └── util.rs          # human_count, human_size, expand_tilde, display_path, open_url
 ```
@@ -213,7 +214,7 @@ MODFETCH_SHOT=/tmp/shot.png MODFETCH_SHOT_SCENARIO=search cargo run --features a
 - Rust: snake_case for files, modules, functions
 - Types: PascalCase (ModSummary, ModFile, SearchQuery)
 - Constants: SCREAMING_SNAKE_CASE (MAX_DOWNLOAD_BYTES, CF_KEY_MISSING)
-- UI labels: Russian language
+- UI labels: Russian/English (i18n via lang.rs, tr/tr_code functions)
 - Code comments: Russian language
 
 ### Git Workflow
