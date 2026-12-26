@@ -1081,7 +1081,7 @@ impl App {
             .frame(modal_frame(&p))
             .backdrop_color(backdrop_color(&p))
             .show(ctx, |ui| {
-                ui.set_width(ui.available_width().min(660.0).max(400.0));
+                ui.set_width(ui.available_width().clamp(400.0, 660.0));
 
                 // Заголовок
                 ui.horizontal_top(|ui| {
@@ -1110,7 +1110,7 @@ impl App {
                             );
                             if !modal.author.is_empty() {
                                 ui.label(
-                                    RichText::new(format!("Автор: {}", modal.author))
+                                    RichText::new(format!("{} {}", crate::lang::tr_code(&lang, "author"), modal.author))
                                         .size(12.0)
                                         .color(p.muted),
                                 );
@@ -1149,14 +1149,14 @@ impl App {
                         parts.push(crate::lang::tr(&self.config, "all_versions").to_string());
                     } else {
                         if !modal.restrict_version.is_empty() {
-                            parts.push(format!("версия {}", modal.restrict_version));
+                            parts.push(format!("{} {}", crate::lang::tr_code(&lang, "version_label"), modal.restrict_version));
                         }
                         if modal.restrict_loader != Loader::Any {
                             parts.push(modal.restrict_loader.label().to_string());
                         }
                     }
                     ui.label(
-                        RichText::new(format!("Фильтр: {}", parts.join(" · ")))
+                        RichText::new(format!("{} {}", crate::lang::tr_code(&lang, "filter"), parts.join(" · ")))
                             .size(12.5)
                             .color(p.muted),
                     );
@@ -1413,9 +1413,9 @@ impl App {
                                                             });
                                                         } else if file.url.is_some() {
                                                             let label = if is_downloaded {
-                                                                "Скачать снова"
+                                                                crate::lang::tr_code(&lang, "download_again")
                                                             } else {
-                                                                "Скачать"
+                                                                crate::lang::tr_code(&lang, "download")
                                                             };
                                                             let clicked = if is_downloaded {
                                                                 ghost_button(ui, &p, label).clicked()
@@ -1426,9 +1426,9 @@ impl App {
                                                                 want_download = true;
                                                             }
                                                         } else {
-                                                            if ghost_button(ui, &p, "Открыть страницу")
+                                                            if ghost_button(ui, &p, crate::lang::tr_code(&lang, "open_page"))
                                                                 .on_hover_text(
-                                                                    "Автор запретил скачивание файла вне CurseForge — откроем страницу мода в браузере",
+                                                                    crate::lang::tr_code(&lang, "open_page_restricted"),
                                                                 )
                                                                 .clicked()
                                                             {
@@ -1540,6 +1540,7 @@ impl App {
             return;
         };
         let p = self.palette;
+        let lang = self.config.language.clone();
         let mut confirm = false;
         let mut cancel = false;
         let mut always_allow = self.config.allow_large_files;
@@ -1561,11 +1562,9 @@ impl App {
                 ui.add_space(10.0);
 
                 ui.label(
-                    RichText::new(format!(
-                        "Файл «{filename}» превышает 512 МБ. Скачать?"
-                    ))
-                    .size(14.0)
-                    .color(p.text),
+                    RichText::new(crate::lang::tr_code(&lang, "large_file_question").replace("{filename}", &filename))
+                        .size(14.0)
+                        .color(p.text),
                 );
                 ui.add_space(12.0);
 
@@ -1576,7 +1575,7 @@ impl App {
                 ui.add_space(12.0);
 
                 rtl_row(ui, |ui| {
-                    if primary_button(ui, &p, "Скачать").clicked() {
+                    if primary_button(ui, &p, crate::lang::tr_code(&lang, "download")).clicked() {
                         confirm = true;
                     }
                     if ghost_button(ui, &p, crate::lang::tr(&self.config, "cancel")).clicked() {
@@ -1810,6 +1809,7 @@ impl App {
             return;
         }
         let p = self.palette;
+        let lang = self.config.language.clone();
         let mut apply = false;
         let mut cancel = false;
         let mut open_key_page = false;
@@ -1915,10 +1915,9 @@ impl App {
                 ui.add_space(2.0);
                 ui.add(
                     Label::new(
-                        RichText::new(format!(
-                            "Ключ хранится локально в {} и никуда не отправляется, кроме api.curseforge.com.",
-                            util::display_path(&config_path())
-                        ))
+                        RichText::new(
+                            crate::lang::tr_code(&lang, "cf_key_storage").replace("{}", &util::display_path(&config_path()))
+                        )
                         .size(11.5)
                         .color(p.faint),
                     )
@@ -2008,6 +2007,7 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut Ui) {
         let p = self.palette;
+        let lang = self.config.language.clone();
         let mut open_dir = false;
         ui.horizontal(|ui| {
             let dir_text = format!(
@@ -2061,7 +2061,7 @@ impl App {
             if !opened {
                 self.toast(
                     ToastKind::Error,
-                    format!("Не удалось открыть папку {}", dir.display()),
+                    crate::lang::tr_code(&lang, "failed_open_folder").replace("{}", &dir.display().to_string()),
                 );
             }
         }
