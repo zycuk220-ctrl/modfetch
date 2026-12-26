@@ -129,6 +129,7 @@ pub struct App {
 
     settings_open: bool,
     installed_mods_open: bool,
+    profiles_open: bool,
     settings_draft: SettingsDraft,
     settings_error: Option<String>,
     key_visible: bool,
@@ -184,6 +185,7 @@ impl App {
             pending_large_download: None,
             settings_open: false,
             installed_mods_open: false,
+            profiles_open: false,
             settings_error: None,
             key_visible: false,
             active_downloads: HashMap::new(),
@@ -642,6 +644,12 @@ impl App {
                     .clicked()
                 {
                     self.installed_mods_open = true;
+                }
+                if ghost_button(ui, &p, "Профили")
+                    .on_hover_text("Управление профилями модов")
+                    .clicked()
+                {
+                    self.profiles_open = true;
                 }
                 if ghost_button(ui, &p, "Настройки")
                     .on_hover_text("Папка загрузок и ключ CurseForge")
@@ -1576,6 +1584,110 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
+    // Модальное окно профилей
+    // -----------------------------------------------------------------------
+
+    fn profiles_modal_ui(&mut self, ctx: &Context) {
+        if !self.profiles_open {
+            return;
+        }
+        let p = self.palette;
+        let mut close = false;
+        let mut new_profile_name = String::new();
+        let mut save_current = false;
+        let mut delete_idx: Option<usize> = None;
+
+        let response = egui::Modal::new(Id::new("profiles_modal"))
+            .frame(modal_frame(&p))
+            .backdrop_color(backdrop_color(&p))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Профили модов").size(19.0).strong().color(p.text));
+                    rtl_row(ui, |ui| {
+                        if ghost_button(ui, &p, "Закрыть").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+
+                // Сохранить текущие избранные как профиль.
+                ui.label(RichText::new("Сохранить текущие избранные как профиль").size(13.0).color(p.text));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [260.0, 30.0],
+                        TextEdit::singleline(&mut new_profile_name)
+                            .hint_text("Имя профиля")
+                            .margin(Margin::symmetric(8, 6)),
+                    );
+                    if primary_button(ui, &p, "Сохранить").clicked() && !new_profile_name.trim().is_empty() {
+                        save_current = true;
+                    }
+                });
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                if self.config.profiles.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(20.0);
+                        ui.label(RichText::new("Нет сохранённых профилей").size(13.0).color(p.muted));
+                        ui.add_space(20.0);
+                    });
+                } else {
+                    for (idx, (name, mods)) in self.config.profiles.clone().iter().enumerate() {
+                        Frame::new()
+                            .fill(p.panel_alt)
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(name).size(14.0).strong().color(p.text));
+                                    ui.label(RichText::new(format!("({} модов)", mods.len())).size(11.5).color(p.faint));
+                                    rtl_row(ui, |ui| {
+                                        if ghost_button(ui, &p, "Удалить").clicked() {
+                                            delete_idx = Some(idx);
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                }
+            });
+
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if !response.any_popup_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+
+        if save_current {
+            let name = new_profile_name.trim().to_string();
+            if !name.is_empty() {
+                self.config.profiles.push((name, self.config.favorites.clone()));
+                self.persist();
+                self.toast(ToastKind::Success, "Профиль сохранён");
+            }
+        }
+        if let Some(idx) = delete_idx {
+            if idx < self.config.profiles.len() {
+                self.config.profiles.remove(idx);
+                self.persist();
+                self.toast(ToastKind::Success, "Профиль удалён");
+            }
+        }
+        if close {
+            self.profiles_open = false;
+        }
+    }
+
+    // -----------------------------------------------------------------------
     // Модальное окно установленных модов
     // -----------------------------------------------------------------------
 
@@ -2031,6 +2143,7 @@ impl eframe::App for App {
         self.files_modal_ui(ctx);
         self.large_file_modal_ui(ctx);
         self.installed_mods_modal_ui(ctx);
+        self.profiles_modal_ui(ctx);
         self.settings_modal_ui(ctx);
         self.toasts_ui(ctx);
 

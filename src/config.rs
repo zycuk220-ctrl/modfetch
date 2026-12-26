@@ -39,6 +39,8 @@ pub struct Config {
     pub search_history: Vec<String>,
     /// Избранные моды (id мода + источник).
     pub favorites: Vec<String>,
+    /// Профили модов (имя + список id модов).
+    pub profiles: Vec<(String, Vec<String>)>,
     /// Язык интерфейса ("ru" или "en").
     pub language: String,
 }
@@ -60,6 +62,7 @@ impl Default for Config {
             allow_large_files: false,
             search_history: Vec::new(),
             favorites: Vec::new(),
+            profiles: Vec::new(),
             language: "ru".to_string(),
         }
     }
@@ -206,6 +209,7 @@ mod tests {
             allow_large_files: false,
             search_history: Vec::new(),
             favorites: Vec::new(),
+            profiles: Vec::new(),
             language: "ru".to_string(),
         };
 
