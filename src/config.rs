@@ -1,0 +1,178 @@
+//! Настройки приложения: хранятся в JSON в системной папке конфигурации.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::{Loader, Sort, Source};
+use crate::util::{expand_tilde, home_dir};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Тёмная тема (по умолчанию).
+    pub dark: bool,
+    /// Последний выбранный источник модов.
+    pub source: Source,
+    /// Сортировка результатов.
+    pub sort: Sort,
+    /// Фильтр загрузчика.
+    pub loader: Loader,
+    /// Фильтр версии игры (пустая строка = любая).
+    pub game_version: String,
+    /// Папка для сохранения модов.
+    pub download_dir: String,
+    /// Личный API-ключ CurseForge (не обязателен для Modrinth).
+    pub curseforge_api_key: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            dark: true,
+            source: Source::Modrinth,
+            sort: Sort::Relevance,
+            loader: Loader::Any,
+            game_version: String::new(),
+            download_dir: default_download_dir().to_string_lossy().into_owned(),
+            curseforge_api_key: String::new(),
+        }
+    }
+}
+
+impl Config {
+    /// Загрузить конфиг; при любой ошибке вернуть настройки по умолчанию.
+    pub fn load() -> Self {
+        Self::load_from(&config_path()).unwrap_or_default()
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Option<Self> {
+        let text = fs::read_to_string(path).ok()?;
+        serde_json::from_str::<Config>(&text).ok()
+    }
+
+    /// Атомарно сохранить конфиг.
+    pub fn save(&self) -> Result<(), String> {
+        self.save_to(&config_path())
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Не удалось создать папку настроек: {e}"))?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("Не удалось сериализовать настройки: {e}"))?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, json).map_err(|e| format!("Не удалось записать настройки: {e}"))?;
+        if fs::rename(&tmp, path).is_err() {
+            // Windows не перезаписывает существующий файл через rename.
+            let _ = fs::remove_file(path);
+            fs::rename(&tmp, path).map_err(|e| format!("Не удалось сохранить настройки: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Папка загрузки с раскрытым `~`.
+    pub fn resolved_download_dir(&self) -> PathBuf {
+        expand_tilde(&self.download_dir)
+    }
+}
+
+/// `~/mods` по умолчанию.
+pub fn default_download_dir() -> PathBuf {
+    home_dir().join("mods")
+}
+
+/// Папка конфигурации приложения по правилам ОС.
+pub fn config_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home_dir().join("AppData/Roaming"));
+        base.join("Modfetch")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        home_dir().join("Library/Application Support/Modfetch")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        match std::env::var_os("XDG_CONFIG_HOME") {
+            Some(xdg) if !xdg.is_empty() => PathBuf::from(xdg).join("modfetch"),
+            _ => home_dir().join(".config/modfetch"),
+        }
+    }
+}
+
+pub fn config_path() -> PathBuf {
+    config_dir().join("config.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_sane() {
+        let cfg = Config::default();
+        assert!(cfg.dark);
+        assert_eq!(cfg.source, Source::Modrinth);
+        assert_eq!(cfg.loader, Loader::Any);
+        assert_eq!(cfg.sort, Sort::Relevance);
+        assert!(cfg.curseforge_api_key.is_empty());
+        assert!(cfg.download_dir.ends_with("mods"));
+    }
+
+    #[test]
+    fn partial_json_fills_defaults() {
+        let cfg: Config = serde_json::from_str(r#"{"dark": false}"#).unwrap();
+        assert!(!cfg.dark);
+        assert_eq!(cfg.source, Source::Modrinth);
+        assert_eq!(cfg.loader, Loader::Any);
+    }
+
+    #[test]
+    fn roundtrip_and_atomic_save() {
+        let dir = std::env::temp_dir().join(format!("modfetch-test-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut cfg = Config {
+            dark: false,
+            source: Source::CurseForge,
+            sort: Sort::Downloads,
+            loader: Loader::NeoForge,
+            game_version: "1.21.1".into(),
+            download_dir: "/tmp/my mods".into(),
+            curseforge_api_key: "secret-key".into(),
+        };
+
+        cfg.save_to(&path).unwrap();
+        let loaded = Config::load_from(&path).unwrap();
+        assert!(!loaded.dark);
+        assert_eq!(loaded.source, Source::CurseForge);
+        assert_eq!(loaded.loader, Loader::NeoForge);
+        assert_eq!(loaded.sort, Sort::Downloads);
+        assert_eq!(loaded.game_version, "1.21.1");
+        assert_eq!(loaded.download_dir, "/tmp/my mods");
+        assert_eq!(loaded.curseforge_api_key, "secret-key");
+
+        // Сохранение поверх существующего файла тоже должно работать.
+        cfg.dark = true;
+        cfg.save_to(&path).unwrap();
+        assert!(Config::load_from(&path).unwrap().dark);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn broken_json_returns_none() {
+        let dir = std::env::temp_dir().join(format!("modfetch-broken-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, "{not json").unwrap();
+        assert!(Config::load_from(&path).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

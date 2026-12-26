@@ -1,0 +1,2282 @@
+//! Интерфейс приложения: поиск, карточки модов, выбор файлов, настройки и загрузки.
+
+use std::collections::{HashMap, HashSet};
+#[cfg(feature = "autoshot")]
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align, Align2, Area, Button, CentralPanel, Color32, ComboBox, Context, CornerRadius,
+    Frame, Id, Key, Label, Layout, Margin, Order, RichText, ScrollArea, Shadow, Spinner, Stroke,
+    TextEdit, TopBottomPanel, Ui, Vec2,
+};
+
+use crate::api::{
+    self, Dependency, DependencyType, Downloaded, FileHash, Loader, ModFile, ModSummary, ReleaseType,
+    SearchPage, SearchQuery, Sort, Source,
+};
+use crate::config::{config_path, Config};
+use crate::theme::{self, blend, Palette};
+use crate::util;
+
+const PAGE_SIZE: usize = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ToastKind {
+    Success,
+    Error,
+}
+
+struct Toast {
+    kind: ToastKind,
+    text: String,
+    created: Instant,
+}
+
+struct ActiveDownload {
+    filename: String,
+}
+
+struct FilesModal {
+    source: Source,
+    mod_id: String,
+    title: String,
+    page_url: String,
+    restrict_version: String,
+    restrict_loader: Loader,
+    show_all: bool,
+    seq: u64,
+    state: FilesState,
+    downloading: HashMap<String, u64>,
+    downloaded: HashSet<String>,
+}
+
+enum FilesState {
+    Loading,
+    Ready(Vec<ModFile>),
+    Error(String),
+}
+
+struct SettingsDraft {
+    download_dir: String,
+    curseforge_api_key: String,
+}
+
+enum WorkerMsg {
+    Search {
+        seq: u64,
+        append: bool,
+        result: Result<SearchPage, String>,
+    },
+    Files {
+        seq: u64,
+        result: Result<Vec<ModFile>, String>,
+    },
+    Download {
+        id: u64,
+        filename: String,
+        result: Result<Downloaded, String>,
+    },
+}
+
+enum CardAction {
+    OpenFiles,
+    OpenPage,
+}
+
+pub struct App {
+    config: Config,
+    palette: Palette,
+    applied_dark: Option<bool>,
+
+    query_text: String,
+    results: Vec<ModSummary>,
+    total: usize,
+    has_searched: bool,
+    loading_search: bool,
+    loading_more: bool,
+    search_error: Option<String>,
+    search_seq: u64,
+    result_generation: u64,
+    last_searched_version: String,
+
+    files_modal: Option<FilesModal>,
+    files_seq: u64,
+
+    settings_open: bool,
+    installed_mods_open: bool,
+    settings_draft: SettingsDraft,
+    settings_error: Option<String>,
+    key_visible: bool,
+
+    active_downloads: HashMap<u64, ActiveDownload>,
+    download_seq: u64,
+
+    toasts: Vec<Toast>,
+
+    tx: Sender<WorkerMsg>,
+    rx: Receiver<WorkerMsg>,
+
+    #[cfg(feature = "autoshot")]
+    autoshot: Option<AutoShot>,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let config = Config::load();
+        let palette = Palette::new(config.dark);
+        theme::apply(&cc.egui_ctx, config.dark);
+
+        let (tx, rx) = mpsc::channel();
+
+        let mut app = Self {
+            settings_draft: SettingsDraft {
+                download_dir: config.download_dir.clone(),
+                curseforge_api_key: config.curseforge_api_key.clone(),
+            },
+            palette,
+            applied_dark: Some(config.dark),
+            config,
+            query_text: String::new(),
+            results: Vec::new(),
+            total: 0,
+            has_searched: false,
+            loading_search: false,
+            loading_more: false,
+            search_error: None,
+            search_seq: 0,
+            result_generation: 0,
+            last_searched_version: String::new(),
+            files_modal: None,
+            files_seq: 0,
+            settings_open: false,
+            installed_mods_open: false,
+            settings_error: None,
+            key_visible: false,
+            active_downloads: HashMap::new(),
+            download_seq: 0,
+            toasts: Vec::new(),
+            tx,
+            rx,
+            #[cfg(feature = "autoshot")]
+            autoshot: AutoShot::from_env(),
+        };
+
+        #[cfg(feature = "autoshot")]
+        app.autoshot_prepare();
+
+        app.start_search(&cc.egui_ctx);
+        app
+    }
+
+    // -----------------------------------------------------------------------
+    // Служебные действия
+    // -----------------------------------------------------------------------
+
+    fn persist(&mut self) {
+        if let Err(err) = self.config.save() {
+            self.toast(ToastKind::Error, err);
+        }
+    }
+
+    fn toast(&mut self, kind: ToastKind, text: impl Into<String>) {
+        self.toasts.push(Toast {
+            kind,
+            text: text.into(),
+            created: Instant::now(),
+        });
+    }
+
+    fn reset_filters(&mut self) {
+        self.query_text.clear();
+        self.config.game_version.clear();
+        self.config.loader = Loader::Any;
+        self.config.sort = Sort::Relevance;
+    }
+
+    // -----------------------------------------------------------------------
+    // Поиск и файлы (фоновые потоки)
+    // -----------------------------------------------------------------------
+
+    fn start_search(&mut self, ctx: &Context) {
+        self.config.game_version = self.config.game_version.trim().to_string();
+        self.search_seq += 1;
+        let seq = self.search_seq;
+        self.result_generation += 1;
+        self.results.clear();
+        self.total = 0;
+        self.loading_more = false;
+        self.search_error = None;
+        self.has_searched = true;
+        self.last_searched_version = self.config.game_version.clone();
+
+        let source = self.config.source;
+        let key = self.config.curseforge_api_key.clone();
+        if source == Source::CurseForge && key.trim().is_empty() {
+            self.loading_search = false;
+            self.search_error = Some(api::CF_KEY_MISSING.to_string());
+            return;
+        }
+
+        self.loading_search = true;
+        let query = SearchQuery {
+            text: self.query_text.trim().to_string(),
+            game_version: self.config.game_version.clone(),
+            loader: self.config.loader,
+            sort: self.config.sort,
+            offset: 0,
+            limit: PAGE_SIZE,
+        };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = api::search(source, &query, &key);
+            let _ = tx.send(WorkerMsg::Search {
+                seq,
+                append: false,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn load_more(&mut self, ctx: &Context) {
+        if self.loading_search || self.loading_more || self.results.len() >= self.total {
+            return;
+        }
+        let source = self.config.source;
+        let key = self.config.curseforge_api_key.clone();
+        if source == Source::CurseForge && key.trim().is_empty() {
+            return;
+        }
+        self.search_seq += 1;
+        let seq = self.search_seq;
+        self.loading_more = true;
+        let query = SearchQuery {
+            text: self.query_text.trim().to_string(),
+            game_version: self.config.game_version.clone(),
+            loader: self.config.loader,
+            sort: self.config.sort,
+            offset: self.results.len(),
+            limit: PAGE_SIZE,
+        };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = api::search(source, &query, &key);
+            let _ = tx.send(WorkerMsg::Search {
+                seq,
+                append: true,
+                result,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn open_files(&mut self, ctx: &Context, item: &ModSummary) {
+        self.files_modal = Some(FilesModal {
+            source: item.source,
+            mod_id: item.id.clone(),
+            title: item.title.clone(),
+            page_url: item.page_url.clone(),
+            restrict_version: self.config.game_version.trim().to_string(),
+            restrict_loader: self.config.loader,
+            show_all: false,
+            seq: 0,
+            state: FilesState::Loading,
+            downloading: HashMap::new(),
+            downloaded: HashSet::new(),
+        });
+        self.request_files(ctx, false);
+    }
+
+    fn request_files(&mut self, ctx: &Context, show_all: bool) {
+        let Some(modal) = self.files_modal.as_mut() else {
+            return;
+        };
+        self.files_seq += 1;
+        let seq = self.files_seq;
+        modal.seq = seq;
+        modal.show_all = show_all;
+        modal.state = FilesState::Loading;
+
+        let source = modal.source;
+        let mod_id = modal.mod_id.clone();
+        let (version, loader) = if show_all {
+            (String::new(), Loader::Any)
+        } else {
+            (modal.restrict_version.clone(), modal.restrict_loader)
+        };
+        let key = self.config.curseforge_api_key.clone();
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let result = api::fetch_files(source, &mod_id, &version, loader, &key);
+            let _ = tx.send(WorkerMsg::Files { seq, result });
+            ctx.request_repaint();
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_download(
+        &mut self,
+        ctx: &Context,
+        filename: String,
+        url: String,
+        hashes: Vec<FileHash>,
+        deps: Vec<Dependency>,
+        game_version: String,
+        loader: Loader,
+    ) {
+        if self
+            .active_downloads
+            .values()
+            .any(|download| download.filename == filename)
+        {
+            self.toast(ToastKind::Error, format!("{filename} уже скачивается"));
+            return;
+        }
+        let dir = self.config.resolved_download_dir();
+        self.download_seq += 1;
+        let id = self.download_seq;
+        self.active_downloads.insert(
+            id,
+            ActiveDownload {
+                filename: filename.clone(),
+            },
+        );
+        if let Some(modal) = self.files_modal.as_mut() {
+            modal.downloading.insert(filename.clone(), id);
+        }
+        let tx = self.tx.clone();
+        let ctx_clone = ctx.clone();
+        let source = self.config.source;
+        let key = self.config.curseforge_api_key.clone();
+        let dir_clone = dir.clone();
+        thread::spawn(move || {
+            let result = api::download_file(&url, &dir, &filename, &hashes);
+            let _ = tx.send(WorkerMsg::Download {
+                id,
+                filename: filename.clone(),
+                result,
+            });
+            ctx_clone.request_repaint();
+        });
+
+        // Скачивание зависимостей (в отдельном потоке).
+        let required_deps: Vec<Dependency> =
+            deps.into_iter().filter(|d| d.dependency_type == DependencyType::Required).collect();
+        if !required_deps.is_empty() {
+            let ctx = ctx.clone();
+            let dir = dir_clone;
+            thread::spawn(move || {
+                for dep in required_deps {
+                    // Получаем файлы зависимости.
+                    let files = match api::fetch_files(source, &dep.project_id, &game_version, loader, &key) {
+                        Ok(f) => f,
+                        Err(_) => continue,
+                    };
+                    // Берём первый подходящий файл.
+                    let Some(file) = files.into_iter().next() else {
+                        continue;
+                    };
+                    // Проверяем, есть ли файл уже в папке.
+                    if api::file_exists_in_dir(&dir, &file.filename) {
+                        continue;
+                    }
+                    // Скачиваем.
+                    if let Some(url) = &file.url {
+                        let _ = api::download_file(url, &dir, &file.filename, &file.hashes);
+                    }
+                }
+                ctx.request_repaint();
+            });
+        }
+    }
+
+    fn poll_workers(&mut self) {
+        while let Ok(message) = self.rx.try_recv() {
+            match message {
+                WorkerMsg::Search {
+                    seq,
+                    append,
+                    result,
+                } => {
+                    if seq != self.search_seq {
+                        continue;
+                    }
+                    if append {
+                        self.loading_more = false;
+                        match result {
+                            Ok(page) => {
+                                self.total = page.total;
+                                self.results.extend(page.items);
+                            }
+                            Err(err) => {
+                                self.toast(ToastKind::Error, err);
+                            }
+                        }
+                    } else {
+                        self.loading_search = false;
+                        match result {
+                            Ok(page) => {
+                                self.total = page.total;
+                                self.results = page.items;
+                                self.search_error = None;
+                            }
+                            Err(err) => {
+                                self.results.clear();
+                                self.total = 0;
+                                self.search_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                WorkerMsg::Files { seq, result } => {
+                    if let Some(modal) = self.files_modal.as_mut() {
+                        if modal.seq == seq {
+                            modal.state = match result {
+                                Ok(files) => FilesState::Ready(files),
+                                Err(err) => FilesState::Error(err),
+                            };
+                        }
+                    }
+                }
+                WorkerMsg::Download {
+                    id,
+                    filename,
+                    result,
+                } => {
+                    self.active_downloads.remove(&id);
+                    if let Some(modal) = self.files_modal.as_mut() {
+                        modal
+                            .downloading
+                            .retain(|_, download_id| *download_id != id);
+                    }
+                    match result {
+                        Ok(download) => {
+                            if let Some(modal) = self.files_modal.as_mut() {
+                                modal.downloaded.insert(filename.clone());
+                            }
+                            let dir = download
+                                .path
+                                .parent()
+                                .map(util::display_path)
+                                .unwrap_or_default();
+                            self.toast(ToastKind::Success, format!("{filename} сохранён в {dir}"));
+                        }
+                        Err(err) => {
+                            self.toast(ToastKind::Error, format!("{filename}: {err}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Настройки
+    // -----------------------------------------------------------------------
+
+    fn open_settings(&mut self) {
+        self.settings_draft = SettingsDraft {
+            download_dir: self.config.download_dir.clone(),
+            curseforge_api_key: self.config.curseforge_api_key.clone(),
+        };
+        self.settings_error = None;
+        self.key_visible = false;
+        self.settings_open = true;
+    }
+
+    fn apply_settings(&mut self, ctx: &Context) {
+        let dir = self.settings_draft.download_dir.trim().to_string();
+        if dir.is_empty() {
+            self.settings_error = Some("Укажите папку для загрузок".to_string());
+            return;
+        }
+        let key = self.settings_draft.curseforge_api_key.trim().to_string();
+        let key_changed = key != self.config.curseforge_api_key;
+
+        self.config.download_dir = dir;
+        self.config.curseforge_api_key = key;
+        self.settings_open = false;
+        self.settings_error = None;
+        self.persist();
+        self.toast(ToastKind::Success, "Настройки сохранены");
+
+        // Если ключ изменился, а выбран CurseForge — сразу обновляем выдачу
+        // (в том числе чтобы показать ошибку, если ключ стёрли).
+        if key_changed && self.config.source == Source::CurseForge {
+            self.start_search(ctx);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Верхняя панель
+    // -----------------------------------------------------------------------
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let mut start_search = false;
+        let mut save = false;
+        let mut open_settings = false;
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Modfetch").size(20.0).strong().color(p.text));
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                    .size(11.5)
+                    .color(p.faint),
+            );
+            rtl_row(ui, |ui| {
+                if ghost_button(ui, &p, "Установленные")
+                    .on_hover_text("Список модов в папке загрузок")
+                    .clicked()
+                {
+                    self.installed_mods_open = true;
+                }
+                if ghost_button(ui, &p, "Настройки")
+                    .on_hover_text("Папка загрузок и ключ CurseForge")
+                    .clicked()
+                {
+                    open_settings = true;
+                }
+                let theme_label = if self.config.dark {
+                    "Тёмная тема"
+                } else {
+                    "Светлая тема"
+                };
+                if ghost_button(ui, &p, theme_label)
+                    .on_hover_text("Переключить тему")
+                    .clicked()
+                {
+                    self.config.dark = !self.config.dark;
+                    save = true;
+                }
+                for source in [Source::CurseForge, Source::Modrinth] {
+                    let selected = self.config.source == source;
+                    if seg_button(ui, &p, source.label(), selected).clicked() && !selected {
+                        self.config.source = source;
+                        save = true;
+                        start_search = true;
+                    }
+                }
+                ui.label(RichText::new("Источник").size(12.0).color(p.faint));
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // Строка поиска
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            let edit_w = (ui.available_width() - 100.0 - gap).max(140.0);
+            let response = ui.add_sized(
+                [edit_w, 38.0],
+                TextEdit::singleline(&mut self.query_text)
+                    .hint_text("Поиск модов: sodium, JEI, iris…")
+                    .margin(Margin::symmetric(12, 9)),
+            );
+            if (response.has_focus() || response.lost_focus())
+                && ui.input(|i| i.key_pressed(Key::Enter))
+            {
+                start_search = true;
+            }
+            if primary_button_sized(ui, &p, "Найти", Vec2::new(100.0, 38.0)).clicked() {
+                start_search = true;
+            }
+        });
+
+        ui.add_space(8.0);
+
+        // Фильтры
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Версия").size(12.5).color(p.muted));
+            let version_resp = ui.add_sized(
+                [104.0, 30.0],
+                TextEdit::singleline(&mut self.config.game_version)
+                    .hint_text("любая")
+                    .margin(Margin::symmetric(8, 6)),
+            );
+            let enter = (version_resp.has_focus() || version_resp.lost_focus())
+                && ui.input(|i| i.key_pressed(Key::Enter));
+            let version_typed = self.config.game_version.trim() != self.last_searched_version;
+            if version_typed && (enter || version_resp.lost_focus()) {
+                save = true;
+                start_search = true;
+            }
+            version_resp.on_hover_text("Версия Minecraft, например 1.21.1. Enter — применить");
+
+            ui.add_space(6.0);
+            ui.label(RichText::new("Загрузчик").size(12.5).color(p.muted));
+            let mut loader = self.config.loader;
+            let loader_combo = ComboBox::from_id_salt("loader_combo")
+                .width(112.0)
+                .selected_text(loader.label())
+                .show_ui(ui, |ui| {
+                    for option in Loader::ALL {
+                        ui.selectable_value(&mut loader, option, option.label());
+                    }
+                });
+            loader_combo.response.on_hover_text(
+                "Для CurseForge фильтр по загрузчику применяется вместе с версией игры",
+            );
+            if loader != self.config.loader {
+                self.config.loader = loader;
+                save = true;
+                start_search = true;
+            }
+
+            ui.add_space(6.0);
+            ui.label(RichText::new("Сортировка").size(12.5).color(p.muted));
+            let mut sort = self.config.sort;
+            ComboBox::from_id_salt("sort_combo")
+                .width(196.0)
+                .selected_text(sort.label())
+                .show_ui(ui, |ui| {
+                    for option in Sort::ALL {
+                        ui.selectable_value(&mut sort, option, option.label());
+                    }
+                });
+            if sort != self.config.sort {
+                self.config.sort = sort;
+                save = true;
+                start_search = true;
+            }
+
+            let has_filters = !self.query_text.trim().is_empty()
+                || !self.config.game_version.trim().is_empty()
+                || self.config.loader != Loader::Any
+                || self.config.sort != Sort::Relevance;
+            if has_filters {
+                ui.add_space(6.0);
+                if ghost_button(ui, &p, "Сбросить")
+                    .on_hover_text("Очистить запрос и фильтры")
+                    .clicked()
+                {
+                    self.reset_filters();
+                    save = true;
+                    start_search = true;
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        ui.separator();
+
+        if save {
+            self.persist();
+        }
+        if open_settings {
+            self.open_settings();
+        }
+        if start_search {
+            self.start_search(ui.ctx());
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Центральная область: результаты
+    // -----------------------------------------------------------------------
+
+    fn central(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+
+        if self.loading_search && self.results.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.22).max(24.0));
+                ui.add(Spinner::new().size(30.0).color(p.muted));
+                ui.add_space(10.0);
+                ui.label(RichText::new("Ищем моды…").size(14.0).color(p.muted));
+            });
+            return;
+        }
+
+        if let Some(err) = self.search_error.clone() {
+            let key_missing = err == api::CF_KEY_MISSING
+                || (self.config.source == Source::CurseForge
+                    && self.config.curseforge_api_key.trim().is_empty());
+            let mut retry = false;
+            let mut open_settings = false;
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.18).max(20.0));
+                let title = if key_missing {
+                    "Нужен API-ключ CurseForge"
+                } else {
+                    "Не удалось загрузить моды"
+                };
+                ui.label(RichText::new(title).size(18.0).strong().color(p.text));
+                ui.add_space(6.0);
+                let max_w = ui.available_width().min(520.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(max_w, 0.0),
+                    Layout::top_down(Align::Center),
+                    |ui| {
+                        ui.set_width(max_w);
+                        ui.add(Label::new(RichText::new(&err).size(13.5).color(p.muted)).wrap());
+                    },
+                );
+                ui.add_space(14.0);
+                let labels: &[&str] = if key_missing {
+                    &["Открыть настройки", "Повторить"]
+                } else {
+                    &["Повторить", "Настройки"]
+                };
+                centered_row(ui, row_width(ui, labels), |ui| {
+                    if key_missing {
+                        if primary_button(ui, &p, "Открыть настройки").clicked() {
+                            open_settings = true;
+                        }
+                        if ghost_button(ui, &p, "Повторить").clicked() {
+                            retry = true;
+                        }
+                    } else {
+                        if primary_button(ui, &p, "Повторить").clicked() {
+                            retry = true;
+                        }
+                        if ghost_button(ui, &p, "Настройки").clicked() {
+                            open_settings = true;
+                        }
+                    }
+                });
+            });
+            if retry {
+                self.start_search(ui.ctx());
+            }
+            if open_settings {
+                self.open_settings();
+            }
+            return;
+        }
+
+        if !self.loading_search && self.results.is_empty() {
+            let mut reset = false;
+            let any_filter = !self.query_text.trim().is_empty()
+                || !self.config.game_version.trim().is_empty()
+                || self.config.loader != Loader::Any;
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.2).max(20.0));
+                ui.label(
+                    RichText::new("Ничего не найдено")
+                        .size(18.0)
+                        .strong()
+                        .color(p.text),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Попробуйте изменить запрос или снять фильтры версии и загрузчика.",
+                    )
+                    .size(13.5)
+                    .color(p.muted),
+                );
+                if any_filter {
+                    ui.add_space(14.0);
+                    if primary_button(ui, &p, "Сбросить фильтры").clicked() {
+                        reset = true;
+                    }
+                }
+            });
+            if reset {
+                self.reset_filters();
+                self.persist();
+                self.start_search(ui.ctx());
+            }
+            return;
+        }
+
+        // Заголовок списка
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("Найдено: {}", self.total))
+                    .size(12.5)
+                    .color(p.muted),
+            );
+            if self.loading_search {
+                ui.add(Spinner::new().size(12.0).color(p.muted));
+            }
+        });
+        ui.add_space(6.0);
+
+        let mut open_item: Option<ModSummary> = None;
+        let mut open_page: Option<String> = None;
+        let mut load_more = false;
+
+        ScrollArea::vertical()
+            .id_salt(("results", self.result_generation))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for item in &self.results {
+                    match mod_card(ui, &p, item) {
+                        Some(CardAction::OpenFiles) => open_item = Some(item.clone()),
+                        Some(CardAction::OpenPage) => open_page = Some(item.page_url.clone()),
+                        None => {}
+                    }
+                    ui.add_space(4.0);
+                }
+
+                if self.results.len() < self.total {
+                    ui.add_space(6.0);
+                    ui.vertical_centered(|ui| {
+                        if self.loading_more {
+                            ui.add(Spinner::new().size(18.0).color(p.muted));
+                            ui.label(RichText::new("Загружаем ещё…").size(12.0).color(p.muted));
+                        } else if ghost_button(ui, &p, "Показать ещё").clicked() {
+                            load_more = true;
+                        }
+                    });
+                } else if !self.results.is_empty() {
+                    ui.add_space(8.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Показаны все результаты ({})",
+                                self.results.len()
+                            ))
+                            .size(11.5)
+                            .color(p.faint),
+                        );
+                    });
+                }
+                ui.add_space(8.0);
+            });
+
+        if let Some(item) = open_item {
+            self.open_files(ui.ctx(), &item);
+        }
+        if let Some(url) = open_page {
+            if !util::open_url(&url) {
+                self.toast(ToastKind::Error, "Не удалось открыть браузер".to_string());
+            }
+        }
+        if load_more {
+            self.load_more(ui.ctx());
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Модальное окно выбора файла
+    // -----------------------------------------------------------------------
+
+    fn files_modal_ui(&mut self, ctx: &Context) {
+        let Some(modal) = self.files_modal.take() else {
+            return;
+        };
+        let p = self.palette;
+        let download_dir = util::display_path(&self.config.resolved_download_dir());
+        let has_filter = !modal.restrict_version.is_empty() || modal.restrict_loader != Loader::Any;
+        let active_names: HashSet<String> = self
+            .active_downloads
+            .values()
+            .map(|download| download.filename.clone())
+            .collect();
+
+        let mut close = false;
+        let mut reload: Option<bool> = None;
+        let mut download: Option<(String, String, Vec<FileHash>, Vec<Dependency>)> = None;
+        let mut open_url: Option<String> = None;
+        let mut open_settings = false;
+
+        let response = egui::Modal::new(Id::new("files_modal"))
+            .frame(modal_frame(&p))
+            .backdrop_color(backdrop_color(&p))
+            .show(ctx, |ui| {
+                ui.set_width(660.0);
+
+                // Заголовок
+                ui.horizontal_top(|ui| {
+                    let gap = ui.spacing().item_spacing.x;
+                    let btn_w = 90.0;
+                    let left_w = (ui.available_width() - btn_w - gap).max(120.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(left_w, 0.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.set_width(left_w);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&modal.title)
+                                        .size(19.0)
+                                        .strong()
+                                        .color(p.text),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&modal.title);
+                            ui.label(
+                                RichText::new(format!("{} · выбор файла", modal.source.label()))
+                                    .size(12.5)
+                                    .color(p.muted),
+                            );
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(btn_w, 0.0),
+                        Layout::top_down(Align::RIGHT),
+                        |ui| {
+                            ui.set_width(btn_w);
+                            if ghost_button(ui, &p, "Закрыть").clicked() {
+                                close = true;
+                            }
+                        },
+                    );
+                });
+
+                ui.add_space(10.0);
+
+                // Строка фильтра
+                ui.horizontal_wrapped(|ui| {
+                    let mut parts: Vec<String> = Vec::new();
+                    if modal.show_all || !has_filter {
+                        parts.push("все версии".to_string());
+                    } else {
+                        if !modal.restrict_version.is_empty() {
+                            parts.push(format!("версия {}", modal.restrict_version));
+                        }
+                        if modal.restrict_loader != Loader::Any {
+                            parts.push(modal.restrict_loader.label().to_string());
+                        }
+                    }
+                    ui.label(
+                        RichText::new(format!("Фильтр: {}", parts.join(" · ")))
+                            .size(12.5)
+                            .color(p.muted),
+                    );
+                    if has_filter {
+                        let mut show_all = modal.show_all;
+                        if ui
+                            .checkbox(
+                                &mut show_all,
+                                RichText::new("Показать все версии").size(12.5).color(p.muted),
+                            )
+                            .changed()
+                        {
+                            reload = Some(show_all);
+                        }
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                match &modal.state {
+                    FilesState::Loading => {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(60.0);
+                            ui.add(Spinner::new().size(26.0).color(p.muted));
+                            ui.add_space(8.0);
+                            ui.label(RichText::new("Загружаем список файлов…").size(13.0).color(p.muted));
+                            ui.add_space(60.0);
+                        });
+                    }
+                    FilesState::Error(err) => {
+                        let key_missing = *err == api::CF_KEY_MISSING;
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(36.0);
+                            ui.label(
+                                RichText::new("Не удалось получить файлы")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(p.text),
+                            );
+                            ui.add_space(4.0);
+                            let max_w = ui.available_width().min(520.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(max_w, 0.0),
+                                Layout::top_down(Align::Center),
+                                |ui| {
+                                    ui.set_width(max_w);
+                                    ui.add(
+                                        Label::new(RichText::new(err).size(13.0).color(p.muted))
+                                            .wrap(),
+                                    );
+                                },
+                            );
+                            ui.add_space(12.0);
+                            let labels: &[&str] = if key_missing {
+                                &["Открыть настройки", "Открыть страницу мода"]
+                            } else {
+                                &["Повторить", "Открыть страницу мода"]
+                            };
+                            centered_row(ui, row_width(ui, labels), |ui| {
+                                if key_missing {
+                                    if primary_button(ui, &p, "Открыть настройки").clicked() {
+                                        open_settings = true;
+                                    }
+                                } else if primary_button(ui, &p, "Повторить").clicked() {
+                                    reload = Some(modal.show_all);
+                                }
+                                if ghost_button(ui, &p, "Открыть страницу мода").clicked() {
+                                    open_url = Some(modal.page_url.clone());
+                                }
+                            });
+                            ui.add_space(36.0);
+                        });
+                    }
+                    FilesState::Ready(files) if files.is_empty() => {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(36.0);
+                            ui.label(
+                                RichText::new("Подходящих файлов нет")
+                                    .size(15.0)
+                                    .strong()
+                                    .color(p.text),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "Для выбранных версии и загрузчика файлов не найдено.",
+                                )
+                                .size(13.0)
+                                .color(p.muted),
+                            );
+                            ui.add_space(12.0);
+                            let can_show_all = has_filter && !modal.show_all;
+                            let labels: &[&str] = if can_show_all {
+                                &["Показать все версии", "Открыть страницу мода"]
+                            } else {
+                                &["Открыть страницу мода"]
+                            };
+                            centered_row(ui, row_width(ui, labels), |ui| {
+                                if can_show_all
+                                    && primary_button(ui, &p, "Показать все версии").clicked()
+                                {
+                                    reload = Some(true);
+                                }
+                                if ghost_button(ui, &p, "Открыть страницу мода").clicked() {
+                                    open_url = Some(modal.page_url.clone());
+                                }
+                            });
+                            ui.add_space(36.0);
+                        });
+                    }
+                    FilesState::Ready(files) => {
+                        let count_text = if files.len() == 1 {
+                            "1 файл".to_string()
+                        } else {
+                            format!("{} файлов", files.len())
+                        };
+                        ui.label(RichText::new(count_text).size(12.0).color(p.faint));
+                        ui.add_space(6.0);
+
+                        ScrollArea::vertical()
+                            .id_salt(("files_list", modal.seq))
+                            .max_height(400.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for file in files {
+                                    let is_downloading = modal.downloading.contains_key(&file.filename)
+                                        || active_names.contains(&file.filename);
+                                    let is_downloaded = modal.downloaded.contains(&file.filename);
+                                    let mut want_download = false;
+                                    let mut want_open_page = false;
+
+                                    Frame::new()
+                                        .fill(p.panel_alt)
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(Margin::symmetric(12, 10))
+                                        .show(ui, |ui| {
+                                            ui.set_width(ui.available_width());
+                                            let total_w = ui.available_width();
+                                            let gap = ui.spacing().item_spacing.x;
+                                            let btn_w = 160.0;
+                                            let left_w = (total_w - btn_w - gap).max(140.0);
+
+                                            ui.horizontal_top(|ui| {
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(left_w, 0.0),
+                                                    Layout::top_down(Align::LEFT),
+                                                    |ui| {
+                                                        ui.set_width(left_w);
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.spacing_mut().item_spacing =
+                                                                Vec2::new(6.0, 4.0);
+                                                            ui.add(
+                                                                Label::new(
+                                                                    RichText::new(&file.filename)
+                                                                        .size(14.0)
+                                                                        .strong()
+                                                                        .color(p.text),
+                                                                )
+                                                                .wrap(),
+                                                            );
+                                                            if is_downloaded {
+                                                                ui.label(
+                                                                    RichText::new("сохранено")
+                                                                        .size(11.5)
+                                                                        .color(p.success),
+                                                                );
+                                                            }
+                                                        });
+                                                        if file.title != file.filename
+                                                            && !file.title.trim().is_empty()
+                                                        {
+                                                            ui.add(
+                                                                Label::new(
+                                                                    RichText::new(&file.title)
+                                                                        .size(12.0)
+                                                                        .color(p.muted),
+                                                                )
+                                                                .wrap(),
+                                                            );
+                                                        }
+                                                        ui.add_space(6.0);
+                                                        ui.horizontal_wrapped(|ui| {
+                                                            ui.spacing_mut().item_spacing =
+                                                                Vec2::new(6.0, 4.0);
+                                                            release_badge(ui, &p, file.release_type);
+                                                            let max_versions = 4;
+                                                            for version in
+                                                                file.game_versions.iter().take(max_versions)
+                                                            {
+                                                                chip(ui, &p, version);
+                                                            }
+                                                            if file.game_versions.len() > max_versions
+                                                            {
+                                                                chip(
+                                                                    ui,
+                                                                    &p,
+                                                                    &format!(
+                                                                        "+{}",
+                                                                        file.game_versions.len()
+                                                                            - max_versions
+                                                                    ),
+                                                                );
+                                                            }
+                                                            for loader in &file.loaders {
+                                                                chip(
+                                                                    ui,
+                                                                    &p,
+                                                                    &category_label(loader),
+                                                                );
+                                                            }
+                                                        });
+                                                        ui.add_space(4.0);
+                                                        let size_text = match file.size {
+                                                            Some(size) => util::human_size(size),
+                                                            None => "размер неизвестен".to_string(),
+                                                        };
+                                                        let downloads_text = if file.downloads > 0 {
+                                                            format!(
+                                                                "{} загрузок",
+                                                                util::human_count(file.downloads)
+                                                            )
+                                                        } else {
+                                                            "загрузок нет".to_string()
+                                                        };
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "{size_text} · {downloads_text}"
+                                                            ))
+                                                            .size(11.5)
+                                                            .color(p.faint),
+                                                        );
+                                                    },
+                                                );
+
+                                                ui.allocate_ui_with_layout(
+                                                    Vec2::new(btn_w, 0.0),
+                                                    Layout::top_down(Align::RIGHT),
+                                                    |ui| {
+                                                        ui.set_width(btn_w);
+                                                        if is_downloading {
+                                                            ui.horizontal(|ui| {
+                                                                ui.add(
+                                                                    Spinner::new()
+                                                                        .size(13.0)
+                                                                        .color(p.muted),
+                                                                );
+                                                                ui.label(
+                                                                    RichText::new("Скачивается…")
+                                                                        .size(12.5)
+                                                                        .color(p.muted),
+                                                                );
+                                                            });
+                                                        } else if file.url.is_some() {
+                                                            let label = if is_downloaded {
+                                                                "Скачать снова"
+                                                            } else {
+                                                                "Скачать"
+                                                            };
+                                                            let clicked = if is_downloaded {
+                                                                ghost_button(ui, &p, label).clicked()
+                                                            } else {
+                                                                primary_button(ui, &p, label).clicked()
+                                                            };
+                                                            if clicked {
+                                                                want_download = true;
+                                                            }
+                                                        } else {
+                                                            if ghost_button(ui, &p, "Открыть страницу")
+                                                                .on_hover_text(
+                                                                    "Автор запретил скачивание файла вне CurseForge — откроем страницу мода в браузере",
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                want_open_page = true;
+                                                            }
+                                                            ui.add_space(4.0);
+                                                            ui.label(
+                                                                RichText::new("только на сайте")
+                                                                    .size(11.0)
+                                                                    .color(p.faint),
+                                                            );
+                                                        }
+                                                    },
+                                                );
+                                            });
+                                        });
+
+                                    if want_download {
+                                        if let Some(url) = &file.url {
+                                            download = Some((file.filename.clone(), url.clone(), file.hashes.clone(), file.dependencies.clone()));
+                                        }
+                                    }
+                                    if want_open_page {
+                                        open_url = Some(modal.page_url.clone());
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                            });
+                    }
+                }
+
+                ui.add_space(6.0);
+                ui.separator();
+                ui.add_space(2.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(format!("Файлы сохраняются в {download_dir}"))
+                            .size(11.5)
+                            .color(p.faint),
+                    );
+                    if self_cf_restricted_hint(&modal) {
+                        ui.label(
+                            RichText::new("· файлы без прямой ссылки открываются на сайте")
+                                .size(11.5)
+                                .color(p.faint),
+                        );
+                    }
+                });
+            });
+
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if !response.any_popup_open
+            && !self.settings_open
+            && ctx.input(|i| i.key_pressed(Key::Escape))
+        {
+            close = true;
+        }
+
+        if close {
+            self.files_modal = None;
+            return;
+        }
+        let restrict_version = modal.restrict_version.clone();
+        let restrict_loader = modal.restrict_loader;
+        self.files_modal = Some(modal);
+
+        if let Some(show_all) = reload {
+            self.request_files(ctx, show_all);
+        }
+        if let Some((filename, url, hashes, deps)) = download {
+            self.start_download(ctx, filename, url, hashes, deps, restrict_version, restrict_loader);
+        }
+        if let Some(url) = open_url {
+            if !util::open_url(&url) {
+                self.toast(ToastKind::Error, "Не удалось открыть браузер".to_string());
+            }
+        }
+        if open_settings {
+            self.open_settings();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Модальное окно установленных модов
+    // -----------------------------------------------------------------------
+
+    fn installed_mods_modal_ui(&mut self, ctx: &Context) {
+        if !self.installed_mods_open {
+            return;
+        }
+        let p = self.palette;
+        let dir = self.config.resolved_download_dir();
+        let mods = api::list_installed_mods(&dir);
+        let mut close = false;
+
+        let response = egui::Modal::new(Id::new("installed_mods_modal"))
+            .frame(modal_frame(&p))
+            .backdrop_color(backdrop_color(&p))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Установленные моды").size(19.0).strong().color(p.text));
+                    rtl_row(ui, |ui| {
+                        if ghost_button(ui, &p, "Закрыть").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("Папка: {}", util::display_path(&dir)))
+                        .size(12.0)
+                        .color(p.faint),
+                );
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                if mods.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(40.0);
+                        ui.label(
+                            RichText::new("В папке нет модов")
+                                .size(14.0)
+                                .color(p.muted),
+                        );
+                        ui.add_space(40.0);
+                    });
+                } else {
+                    ui.label(
+                        RichText::new(format!("{} файлов", mods.len()))
+                            .size(12.0)
+                            .color(p.faint),
+                    );
+                    ui.add_space(6.0);
+                    ScrollArea::vertical()
+                        .id_salt("installed_mods_list")
+                        .max_height(400.0)
+                        .show(ui, |ui| {
+                            for name in &mods {
+                                Frame::new()
+                                    .fill(p.panel_alt)
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            RichText::new(name).size(13.0).color(p.text),
+                                        );
+                                    });
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
+
+                ui.add_space(6.0);
+                rtl_row(ui, |ui| {
+                    if ghost_button(ui, &p, "Открыть папку").clicked() {
+                        let _ = util::open_url(&format!("file://{}", dir.display()));
+                    }
+                });
+            });
+
+        if response.backdrop_response.clicked() {
+            close = true;
+        }
+        if !response.any_popup_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if close {
+            self.installed_mods_open = false;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Модальное окно настроек
+    // -----------------------------------------------------------------------
+
+    fn settings_modal_ui(&mut self, ctx: &Context) {
+        if !self.settings_open {
+            return;
+        }
+        let p = self.palette;
+        let mut apply = false;
+        let mut cancel = false;
+        let mut open_key_page = false;
+
+        let response = egui::Modal::new(Id::new("settings_modal"))
+            .frame(modal_frame(&p))
+            .backdrop_color(backdrop_color(&p))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Настройки").size(19.0).strong().color(p.text));
+                    rtl_row(ui, |ui| {
+                        if ghost_button(ui, &p, "Закрыть").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+
+                // Папка загрузок
+                ui.label(RichText::new("Папка для загрузок").size(13.0).color(p.text));
+                ui.add_space(2.0);
+                let width = ui.available_width();
+                ui.add_sized(
+                    [width, 34.0],
+                    TextEdit::singleline(&mut self.settings_draft.download_dir)
+                        .hint_text("~/mods")
+                        .margin(Margin::symmetric(10, 7)),
+                );
+                ui.add_space(2.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Можно использовать ~ для домашней папки. Папка создастся при первой загрузке.",
+                        )
+                        .size(11.5)
+                        .color(p.faint),
+                    )
+                    .wrap(),
+                );
+
+                ui.add_space(14.0);
+
+                // Ключ CurseForge
+                ui.label(RichText::new("API-ключ CurseForge").size(13.0).color(p.text));
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let gap = ui.spacing().item_spacing.x;
+                    let edit_w = (ui.available_width() - 84.0 - gap).max(120.0);
+                    ui.add_sized(
+                        [edit_w, 34.0],
+                        TextEdit::singleline(&mut self.settings_draft.curseforge_api_key)
+                            .password(!self.key_visible)
+                            .hint_text("Вставьте ключ сюда")
+                            .margin(Margin::symmetric(10, 7)),
+                    );
+                    let toggle_label = if self.key_visible { "Скрыть" } else { "Показать" };
+                    if ghost_button(ui, &p, toggle_label).clicked() {
+                        self.key_visible = !self.key_visible;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new("Нужен только для CurseForge. Бесплатный ключ:")
+                            .size(11.5)
+                            .color(p.faint),
+                    );
+                    if ghost_button(ui, &p, "console.curseforge.com")
+                        .on_hover_text("Открыть страницу получения API-ключа в браузере")
+                        .clicked()
+                    {
+                        open_key_page = true;
+                    }
+                });
+                ui.add_space(2.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(format!(
+                            "Ключ хранится локально в {} и никуда не отправляется, кроме api.curseforge.com.",
+                            util::display_path(&config_path())
+                        ))
+                        .size(11.5)
+                        .color(p.faint),
+                    )
+                    .wrap(),
+                );
+
+                if let Some(err) = &self.settings_error {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(err).size(12.5).color(p.danger));
+                }
+
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(6.0);
+                rtl_row(ui, |ui| {
+                    if primary_button(ui, &p, "Сохранить").clicked() {
+                        apply = true;
+                    }
+                    if ghost_button(ui, &p, "Отмена").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if response.backdrop_response.clicked() {
+            cancel = true;
+        }
+        if !response.any_popup_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            cancel = true;
+        }
+        if open_key_page && !util::open_url("https://console.curseforge.com/") {
+            self.toast(ToastKind::Error, "Не удалось открыть браузер".to_string());
+        }
+        if apply {
+            self.apply_settings(ctx);
+        } else if cancel {
+            self.settings_open = false;
+            self.settings_error = None;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Нижняя строка состояния и уведомления
+    // -----------------------------------------------------------------------
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        let p = self.palette;
+        let mut open_dir = false;
+        ui.horizontal(|ui| {
+            let dir_text = format!(
+                "Папка: {}",
+                util::display_path(&self.config.resolved_download_dir())
+            );
+            if ui
+                .add(Button::new(RichText::new(dir_text).size(12.0).color(p.muted)).frame(false))
+                .on_hover_text("Открыть папку загрузок")
+                .clicked()
+            {
+                open_dir = true;
+            }
+
+            rtl_row(ui, |ui| {
+                if !self.active_downloads.is_empty() {
+                    ui.add(Spinner::new().size(13.0).color(p.muted));
+                    let text = if self.active_downloads.len() == 1 {
+                        let name = self
+                            .active_downloads
+                            .values()
+                            .next()
+                            .map(|d| d.filename.as_str())
+                            .unwrap_or("");
+                        format!("Скачиваем: {name}")
+                    } else {
+                        format!("Скачиваем файлов: {}", self.active_downloads.len())
+                    };
+                    ui.label(RichText::new(text).size(12.0).color(p.text));
+                } else if self.loading_search {
+                    ui.add(Spinner::new().size(13.0).color(p.muted));
+                    ui.label(RichText::new("Ищем моды…").size(12.0).color(p.muted));
+                } else if self.loading_more {
+                    ui.add(Spinner::new().size(13.0).color(p.muted));
+                    ui.label(RichText::new("Загружаем ещё…").size(12.0).color(p.muted));
+                }
+            });
+        });
+
+        if open_dir {
+            let dir = self.config.resolved_download_dir();
+            let opened =
+                std::fs::create_dir_all(&dir).is_ok() && util::open_url(&dir.to_string_lossy());
+            if !opened {
+                self.toast(
+                    ToastKind::Error,
+                    format!("Не удалось открыть папку {}", dir.display()),
+                );
+            }
+        }
+    }
+
+    fn toasts_ui(&mut self, ctx: &Context) {
+        const LIFETIME: Duration = Duration::from_secs(4);
+
+        let now = Instant::now();
+        let before = self.toasts.len();
+        self.toasts
+            .retain(|toast| now.duration_since(toast.created) < LIFETIME);
+        if self.toasts.len() != before {
+            ctx.request_repaint();
+        }
+        let Some(oldest) = self.toasts.first() else {
+            return;
+        };
+        let elapsed = now.duration_since(oldest.created);
+        if let Some(remaining) = LIFETIME.checked_sub(elapsed) {
+            ctx.request_repaint_after(remaining.min(Duration::from_millis(100)));
+        }
+
+        let p = self.palette;
+        Area::new(Id::new("toasts"))
+            .order(Order::Tooltip)
+            .anchor(Align2::RIGHT_BOTTOM, [-16.0, -46.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                ui.vertical(|ui| {
+                    for toast in &self.toasts {
+                        let tint = match toast.kind {
+                            ToastKind::Success => p.success,
+                            ToastKind::Error => p.danger,
+                        };
+                        let bg = blend(p.panel, tint, if p.dark { 0.16 } else { 0.10 });
+                        Frame::new()
+                            .fill(bg)
+                            .stroke(Stroke::new(1.0_f32, blend(p.panel, tint, 0.55)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::symmetric(14, 10))
+                            .shadow(Shadow {
+                                offset: [0, 6],
+                                blur: 18,
+                                spread: 0,
+                                color: Color32::from_black_alpha(if p.dark { 110 } else { 28 }),
+                            })
+                            .show(ui, |ui| {
+                                ui.set_max_width(420.0);
+                                ui.add(
+                                    Label::new(RichText::new(&toast.text).size(12.5).color(p.text))
+                                        .wrap(),
+                                );
+                            });
+                        ui.add_space(6.0);
+                    }
+                });
+            });
+    }
+}
+
+fn self_cf_restricted_hint(modal: &FilesModal) -> bool {
+    modal.source == Source::CurseForge
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.applied_dark != Some(self.config.dark) {
+            theme::apply(ctx, self.config.dark);
+            self.palette = Palette::new(self.config.dark);
+            self.applied_dark = Some(self.config.dark);
+        }
+
+        self.poll_workers();
+
+        TopBottomPanel::top("top_panel")
+            .frame(
+                Frame::new()
+                    .fill(self.palette.bg)
+                    .inner_margin(Margin::symmetric(20, 14)),
+            )
+            .show(ctx, |ui| {
+                self.top_bar(ui);
+            });
+
+        TopBottomPanel::bottom("status_panel")
+            .frame(
+                Frame::new()
+                    .fill(self.palette.panel)
+                    .inner_margin(Margin::symmetric(20, 7)),
+            )
+            .show(ctx, |ui| {
+                self.status_bar(ui);
+            });
+
+        CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(self.palette.bg)
+                    .inner_margin(Margin::symmetric(20, 12)),
+            )
+            .show(ctx, |ui| {
+                self.central(ui);
+            });
+
+        self.files_modal_ui(ctx);
+        self.installed_mods_modal_ui(ctx);
+        self.settings_modal_ui(ctx);
+        self.toasts_ui(ctx);
+
+        #[cfg(feature = "autoshot")]
+        self.autoshot_tick(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Err(err) = self.config.save() {
+            eprintln!("modfetch: {err}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Автоскриншоты для разработки (`cargo run --features autoshot`)
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "autoshot")]
+#[derive(Clone)]
+enum ShotWait {
+    SearchDone,
+    FilesReady,
+    DownloadDone,
+    MoreLoaded,
+}
+
+#[cfg(feature = "autoshot")]
+struct AutoShot {
+    path: PathBuf,
+    scenario: String,
+    started: Instant,
+    stage: u8,
+    wait: ShotWait,
+    requested: bool,
+    ready_since: Option<Instant>,
+    close_sent: bool,
+}
+
+#[cfg(feature = "autoshot")]
+impl AutoShot {
+    fn from_env() -> Option<Self> {
+        let path = PathBuf::from(std::env::var_os("MODFETCH_SHOT")?);
+        Some(Self {
+            path,
+            scenario: std::env::var("MODFETCH_SHOT_SCENARIO").unwrap_or_else(|_| "search".into()),
+            started: Instant::now(),
+            stage: 0,
+            wait: ShotWait::SearchDone,
+            requested: false,
+            ready_since: None,
+            close_sent: false,
+        })
+    }
+}
+
+#[cfg(feature = "autoshot")]
+impl App {
+    fn autoshot_prepare(&mut self) {
+        let Some(shot) = &self.autoshot else {
+            return;
+        };
+        let env = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
+        if let Some(query) = env("MODFETCH_SHOT_QUERY") {
+            self.query_text = query;
+        } else if matches!(
+            shot.scenario.as_str(),
+            "files" | "toast" | "files_empty" | "files_all" | "files_restricted"
+        ) {
+            self.query_text = "sodium".into();
+        }
+        if let Some(version) = env("MODFETCH_SHOT_VERSION") {
+            self.config.game_version = version;
+        }
+        if let Some(loader) = env("MODFETCH_SHOT_LOADER") {
+            self.config.loader = match loader.to_ascii_lowercase().as_str() {
+                "fabric" => Loader::Fabric,
+                "forge" => Loader::Forge,
+                "neoforge" => Loader::NeoForge,
+                "quilt" => Loader::Quilt,
+                _ => Loader::Any,
+            };
+        }
+        if let Some(sort) = env("MODFETCH_SHOT_SORT") {
+            self.config.sort = match sort.to_ascii_lowercase().as_str() {
+                "downloads" => Sort::Downloads,
+                "updated" => Sort::Updated,
+                _ => Sort::Relevance,
+            };
+        }
+        if let Some(theme) = env("MODFETCH_SHOT_THEME") {
+            self.config.dark = theme != "light";
+        }
+        match shot.scenario.as_str() {
+            "empty" => self.query_text = "zzzzzznotarealmod98765".into(),
+            "cf" => {
+                self.config.source = Source::CurseForge;
+                self.config.curseforge_api_key.clear();
+            }
+            "toast" => {
+                self.config.download_dir = env("MODFETCH_SHOT_DOWNLOAD_DIR")
+                    .unwrap_or_else(|| "/tmp/modfetch-autoshot-mods".into());
+            }
+            _ => {}
+        }
+    }
+
+    fn autoshot_tick(&mut self, ctx: &Context) {
+        let Some(mut shot) = self.autoshot.take() else {
+            return;
+        };
+
+        if shot.close_sent {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        // Ловим готовый скриншот из события.
+        let captured = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(image) = captured {
+            match save_screenshot(&shot.path, &image) {
+                Ok(()) => {
+                    eprintln!(
+                        "autoshot: saved {} ({}x{})",
+                        shot.path.display(),
+                        image.size[0],
+                        image.size[1],
+                    );
+                    shot.close_sent = true;
+                    self.autoshot = Some(shot);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(err) => {
+                    eprintln!("autoshot: save failed: {err}");
+                    std::process::exit(3);
+                }
+            }
+            return;
+        }
+
+        if shot.started.elapsed() > Duration::from_secs(45) {
+            eprintln!(
+                "autoshot: timeout in scenario '{}' at stage {}",
+                shot.scenario, shot.stage
+            );
+            std::process::exit(2);
+        }
+
+        // Переходы между стадиями сценария.
+        match (shot.scenario.as_str(), shot.stage) {
+            ("files" | "toast" | "files_empty" | "files_all" | "files_restricted", 0) => {
+                if !self.loading_search && self.has_searched {
+                    if let Some(item) = self.results.first().cloned() {
+                        self.open_files(ctx, &item);
+                        if matches!(shot.scenario.as_str(), "files_empty" | "files_all") {
+                            if let Some(modal) = self.files_modal.as_mut() {
+                                modal.restrict_version = "0.0.0-none".into();
+                                modal.restrict_loader = Loader::Any;
+                            }
+                            self.request_files(ctx, false);
+                        } else if shot.scenario == "files_restricted" {
+                            // Синтетический файл CurseForge без прямой ссылки — проверка вёрстки.
+                            self.files_seq += 1;
+                            if let Some(modal) = self.files_modal.as_mut() {
+                                modal.seq = self.files_seq;
+                                modal.source = Source::CurseForge;
+                                modal.title = "Example Mod".into();
+                                modal.restrict_version = "1.21.1".into();
+                                modal.restrict_loader = Loader::Fabric;
+                                modal.show_all = true;
+                                modal.state = FilesState::Ready(vec![ModFile {
+                                    title: "Example Mod 2.4.1 for 1.21.1".into(),
+                                    filename: "examplemod-fabric-1.21.1-2.4.1.jar".into(),
+                                    game_versions: vec!["1.21.1".into(), "1.21".into()],
+                                    loaders: vec!["fabric".into()],
+                                    release_type: ReleaseType::Release,
+                                    downloads: 1_234_567,
+                                    size: Some(2_345_678),
+                                    url: None,
+                                    dependencies: vec![],
+                                    hashes: vec![],
+                                }]);
+                            }
+                        }
+                        shot.stage = 1;
+                        shot.wait = ShotWait::FilesReady;
+                        shot.ready_since = None;
+                    } else if !self.loading_search {
+                        // Нет результатов — просто снимаем текущий экран.
+                        shot.wait = ShotWait::SearchDone;
+                    }
+                }
+            }
+            ("files_all", 1) => {
+                let empty_ready = matches!(
+                    self.files_modal.as_ref().map(|m| &m.state),
+                    Some(FilesState::Ready(files)) if files.is_empty()
+                );
+                if empty_ready {
+                    // То же, что нажатие «Показать все версии».
+                    self.request_files(ctx, true);
+                    shot.stage = 2;
+                    shot.ready_since = None;
+                }
+            }
+            ("toast", 1) => {
+                let ready = matches!(
+                    self.files_modal.as_ref().map(|m| &m.state),
+                    Some(FilesState::Ready(_))
+                );
+                if ready {
+                    let file = self
+                        .files_modal
+                        .as_ref()
+                        .and_then(|modal| match &modal.state {
+                            FilesState::Ready(files) => files
+                                .iter()
+                                .find(|f| f.url.is_some())
+                                .map(|f| (f.filename.clone(), f.url.clone().unwrap_or_default())),
+                            _ => None,
+                        });
+                    if let Some((filename, url)) = file {
+                        eprintln!("autoshot: downloading {filename}");
+                        self.start_download(ctx, filename, url, vec![], vec![], String::new(), Loader::Any);
+                        shot.stage = 2;
+                        shot.wait = ShotWait::DownloadDone;
+                        shot.ready_since = None;
+                    } else {
+                        shot.wait = ShotWait::FilesReady;
+                    }
+                }
+            }
+            ("more", 0) => {
+                if !self.loading_search && self.has_searched && !self.results.is_empty() {
+                    let before = self.results.len();
+                    self.load_more(ctx);
+                    shot.stage = 1;
+                    shot.wait = ShotWait::MoreLoaded;
+                    shot.ready_since = None;
+                    eprintln!("autoshot: loaded {before} results, requesting more");
+                }
+            }
+            ("settings", 0) if !self.loading_search && self.has_searched && !self.settings_open => {
+                self.open_settings();
+            }
+            _ => {}
+        }
+
+        // Проверяем, готов ли кадр.
+        let ready = match shot.wait {
+            ShotWait::SearchDone => !self.loading_search && self.has_searched,
+            ShotWait::FilesReady => match self.files_modal.as_ref() {
+                Some(modal) => match &modal.state {
+                    FilesState::Loading => false,
+                    FilesState::Ready(files) => {
+                        // Для toast ждём начала загрузки, для files_all — результата «все версии».
+                        let wait_toast = shot.scenario == "toast" && shot.stage < 2;
+                        let wait_all = shot.scenario == "files_all" && shot.stage < 2;
+                        !(wait_toast || wait_all && files.is_empty())
+                    }
+                    FilesState::Error(_) => true,
+                },
+                None => true,
+            },
+            ShotWait::DownloadDone => {
+                self.active_downloads.is_empty()
+                    && self
+                        .files_modal
+                        .as_ref()
+                        .map(|m| !m.downloaded.is_empty())
+                        .unwrap_or(true)
+                    && !self.toasts.is_empty()
+            }
+            ShotWait::MoreLoaded => !self.loading_more && self.results.len() > PAGE_SIZE,
+        };
+        if matches!(shot.wait, ShotWait::MoreLoaded) && ready && !shot.requested {
+            // Прокручиваем вниз, чтобы в кадр попали добавленные результаты.
+            eprintln!("autoshot: results after load more: {}", self.results.len());
+        }
+
+        if ready {
+            let since = *shot.ready_since.get_or_insert_with(Instant::now);
+            if !shot.requested && since.elapsed() >= Duration::from_millis(450) {
+                shot.requested = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+            }
+            ctx.request_repaint_after(Duration::from_millis(80));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
+
+        self.autoshot = Some(shot);
+    }
+}
+
+#[cfg(feature = "autoshot")]
+fn save_screenshot(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    let writer = std::io::BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, image.size[0] as u32, image.size[1] as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    let mut data = Vec::with_capacity(image.pixels.len() * 4);
+    for px in &image.pixels {
+        data.extend_from_slice(&px.to_array());
+    }
+    writer.write_image_data(&data).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Вспомогательные элементы оформления
+// ---------------------------------------------------------------------------
+
+fn modal_frame(p: &Palette) -> Frame {
+    Frame::new()
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(Margin::same(20))
+        .shadow(Shadow {
+            offset: [0, 16],
+            blur: 40,
+            spread: 0,
+            color: Color32::from_black_alpha(if p.dark { 150 } else { 36 }),
+        })
+}
+
+fn backdrop_color(p: &Palette) -> Color32 {
+    Color32::from_black_alpha(if p.dark { 130 } else { 64 })
+}
+
+/// Основная кнопка: контрастная заливка, инверсия относительно темы.
+fn primary_button(ui: &mut Ui, p: &Palette, label: &str) -> egui::Response {
+    primary_button_sized(ui, p, label, Vec2::ZERO)
+}
+
+fn primary_button_sized(ui: &mut Ui, p: &Palette, label: &str, min_size: Vec2) -> egui::Response {
+    ui.scope(|ui| {
+        let v = ui.visuals_mut();
+        for widget in [
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            widget.fg_stroke = Stroke::new(1.0_f32, p.on_accent);
+            widget.bg_stroke = Stroke::NONE;
+        }
+        v.widgets.inactive.weak_bg_fill = p.accent;
+        v.widgets.hovered.weak_bg_fill = p.accent_hover;
+        v.widgets.active.weak_bg_fill = p.accent_active;
+        v.widgets.open.weak_bg_fill = p.accent_active;
+        let mut button = Button::new(RichText::new(label).strong()).corner_radius(8);
+        if min_size.x > 0.0 || min_size.y > 0.0 {
+            button = button.min_size(min_size);
+        }
+        ui.add(button)
+    })
+    .inner
+}
+
+/// Строка, прижатая к правому краю: сначала добавляются правые элементы.
+fn rtl_row<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 0.0),
+        Layout::right_to_left(Align::Center),
+        add_contents,
+    )
+    .inner
+}
+
+/// Ширина ряда кнопок с указанными подписями (для центрирования).
+fn row_width(ui: &Ui, labels: &[&str]) -> f32 {
+    let font = egui::FontId::proportional(14.0);
+    let mut total = 0.0_f32;
+    for (index, label) in labels.iter().enumerate() {
+        if index > 0 {
+            total += 8.0;
+        }
+        let text_w = ui.fonts(|fonts| {
+            fonts
+                .layout_no_wrap((*label).to_owned(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+        });
+        total += text_w + ui.spacing().button_padding.x * 2.0;
+    }
+    total
+}
+
+/// Горизонтальный ряд, который центрируется в родительском `vertical_centered`.
+fn centered_row(ui: &mut Ui, width: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let width = width.min(ui.available_width());
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 0.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            add_contents(ui);
+        },
+    );
+}
+
+/// Нейтральная кнопка с рамкой.
+fn ghost_button(ui: &mut Ui, _p: &Palette, label: &str) -> egui::Response {
+    ui.add(Button::new(RichText::new(label)).corner_radius(8))
+}
+
+/// Кнопка переключателя источника: выбранная выглядит как основная.
+fn seg_button(ui: &mut Ui, p: &Palette, label: &str, selected: bool) -> egui::Response {
+    if selected {
+        primary_button(ui, p, label)
+    } else {
+        ui.scope(|ui| {
+            let v = ui.visuals_mut();
+            v.widgets.inactive.weak_bg_fill = p.panel_alt;
+            v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, p.muted);
+            v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, p.text);
+            ui.add(Button::new(RichText::new(label)).corner_radius(8))
+        })
+        .inner
+    }
+}
+
+fn chip(ui: &mut Ui, p: &Palette, text: &str) {
+    Frame::new()
+        .fill(p.chip_bg)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.5).color(p.muted));
+        });
+}
+
+fn release_badge(ui: &mut Ui, p: &Palette, release: ReleaseType) {
+    let color = match release {
+        ReleaseType::Release => p.success,
+        ReleaseType::Beta => p.warning,
+        ReleaseType::Alpha => p.danger,
+    };
+    let fill = blend(p.panel_alt, color, if p.dark { 0.16 } else { 0.10 });
+    Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(7, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(release.label()).size(11.5).color(color));
+        });
+}
+
+/// Названия загрузчиков и категорий приводим к аккуратному виду.
+fn category_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "fabric" => return "Fabric".to_string(),
+        "forge" => return "Forge".to_string(),
+        "neoforge" => return "NeoForge".to_string(),
+        "quilt" => return "Quilt".to_string(),
+        _ => {}
+    }
+    let spaced = trimmed.replace(['-', '_'], " ");
+    let mut chars = spaced.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// Карточка мода в списке результатов.
+fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary) -> Option<CardAction> {
+    let mut action = None;
+    Frame::new()
+        .fill(p.panel)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+
+            ui.horizontal_top(|ui| {
+                let gap = ui.spacing().item_spacing.x;
+                let right_w = 132.0;
+                let left_w = (ui.available_width() - right_w - gap).max(120.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(left_w, 0.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.set_width(left_w);
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&item.title).size(16.5).strong().color(p.text),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&item.title);
+                            if !item.author.is_empty() {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(format!("от {}", item.author))
+                                            .size(12.5)
+                                            .color(p.muted),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(right_w, 0.0),
+                    Layout::top_down(Align::RIGHT),
+                    |ui| {
+                        ui.set_width(right_w);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "{} загрузок",
+                                    util::human_count(item.downloads)
+                                ))
+                                .size(12.0)
+                                .color(p.muted),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(format!("{} загрузок", item.downloads));
+                    },
+                );
+            });
+
+            if !item.description.trim().is_empty() {
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(util::shorten(&item.description, 240))
+                            .size(13.5)
+                            .color(p.muted),
+                    )
+                    .wrap(),
+                );
+            }
+
+            if !item.categories.is_empty() {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                    for category in item.categories.iter().take(5) {
+                        chip(ui, p, &category_label(category));
+                    }
+                });
+            }
+
+            ui.add_space(10.0);
+            rtl_row(ui, |ui| {
+                if primary_button(ui, p, "Скачать")
+                    .on_hover_text("Выбрать версию и скачать файл")
+                    .clicked()
+                {
+                    action = Some(CardAction::OpenFiles);
+                }
+                if ghost_button(ui, p, "Открыть страницу")
+                    .on_hover_text(&item.page_url)
+                    .clicked()
+                {
+                    action = Some(CardAction::OpenPage);
+                }
+            });
+        });
+    action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn category_labels_are_pretty() {
+        assert_eq!(category_label("fabric"), "Fabric");
+        assert_eq!(category_label("neoforge"), "NeoForge");
+        assert_eq!(category_label("game-mechanics"), "Game mechanics");
+        assert_eq!(category_label("cursed"), "Cursed");
+        assert_eq!(category_label("API and Library"), "API and Library");
+        assert_eq!(category_label("  "), "");
+    }
+}
