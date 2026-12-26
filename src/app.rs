@@ -37,6 +37,8 @@ struct Toast {
 
 struct ActiveDownload {
     filename: String,
+    downloaded: u64,
+    total: u64,
 }
 
 /// Параметры отложенной загрузки большого файла.
@@ -46,6 +48,8 @@ struct FilesModal {
     source: Source,
     mod_id: String,
     title: String,
+    author: String,
+    description: String,
     page_url: String,
     restrict_version: String,
     restrict_loader: Loader,
@@ -70,6 +74,7 @@ struct SettingsDraft {
     curseforge_api_key: String,
     allow_large_files: bool,
     dark: bool,
+    language: String,
 }
 
 enum WorkerMsg {
@@ -86,6 +91,11 @@ enum WorkerMsg {
         id: u64,
         filename: String,
         result: Result<Downloaded, String>,
+    },
+    DownloadProgress {
+        id: u64,
+        downloaded: u64,
+        total: u64,
     },
     UpdateAvailable(String),
 }
@@ -153,6 +163,7 @@ impl App {
                 curseforge_api_key: config.curseforge_api_key.clone(),
                 allow_large_files: config.allow_large_files,
                 dark: config.dark,
+                language: config.language.clone(),
             },
             palette,
             applied_dark: Some(config.dark),
@@ -323,6 +334,8 @@ impl App {
             source: item.source,
             mod_id: item.id.clone(),
             title: item.title.clone(),
+            author: item.author.clone(),
+            description: item.description.clone(),
             page_url: item.page_url.clone(),
             restrict_version: self.config.game_version.trim().to_string(),
             restrict_loader: self.config.loader,
@@ -388,6 +401,8 @@ impl App {
             id,
             ActiveDownload {
                 filename: filename.clone(),
+                downloaded: 0,
+                total: 0,
             },
         );
         if let Some(modal) = self.files_modal.as_mut() {
@@ -399,13 +414,25 @@ impl App {
         let key = self.config.curseforge_api_key.clone();
         let dir_clone = dir.clone();
         let allow_large = self.config.allow_large_files;
+        let (progress_tx, progress_rx) = std::sync::mpsc::channel();
+        let progress_id = id;
+        let tx_progress = tx.clone();
+        thread::spawn(move || {
+            while let Ok((downloaded, total)) = progress_rx.recv() {
+                let _ = tx_progress.send(WorkerMsg::DownloadProgress {
+                    id: progress_id,
+                    downloaded,
+                    total,
+                });
+            }
+        });
         thread::spawn(move || {
             let max_bytes = if allow_large {
                 u64::MAX
             } else {
                 api::MAX_DOWNLOAD_BYTES
             };
-            let result = api::download_file(&url, &dir, &filename, &hashes, max_bytes);
+            let result = api::download_file(&url, &dir, &filename, &hashes, max_bytes, Some(progress_tx));
             let _ = tx.send(WorkerMsg::Download {
                 id,
                 filename: filename.clone(),
@@ -438,7 +465,7 @@ impl App {
                     // Скачиваем.
                     if let Some(url) = &file.url {
                         let max_bytes = if allow_large { u64::MAX } else { api::MAX_DOWNLOAD_BYTES };
-                        let _ = api::download_file(url, &dir, &file.filename, &file.hashes, max_bytes);
+                        let _ = api::download_file(url, &dir, &file.filename, &file.hashes, max_bytes, None);
                     }
                 }
                 ctx.request_repaint();
@@ -522,6 +549,12 @@ impl App {
                         }
                     }
                 }
+                WorkerMsg::DownloadProgress { id, downloaded, total } => {
+                    if let Some(dl) = self.active_downloads.get_mut(&id) {
+                        dl.downloaded = downloaded;
+                        dl.total = total;
+                    }
+                }
                 WorkerMsg::UpdateAvailable(version) => {
                     self.latest_version = Some(version.clone());
                     self.toast(ToastKind::Success, format!("Доступна новая версия Modfetch: {version}"));
@@ -543,6 +576,7 @@ impl App {
             curseforge_api_key: self.config.curseforge_api_key.clone(),
             allow_large_files: self.config.allow_large_files,
             dark: self.config.dark,
+            language: self.config.language.clone(),
         };
         self.settings_error = None;
         self.key_visible = false;
@@ -564,6 +598,7 @@ impl App {
         self.config.download_dir_datapacks = self.settings_draft.download_dir_datapacks.trim().to_string();
         self.config.curseforge_api_key = key;
         self.config.allow_large_files = self.settings_draft.allow_large_files;
+        self.config.language = self.settings_draft.language.clone();
         let theme_changed = self.settings_draft.dark != self.config.dark;
         self.config.dark = self.settings_draft.dark;
         self.settings_open = false;
@@ -1045,6 +1080,24 @@ impl App {
                                     .size(12.5)
                                     .color(p.muted),
                             );
+                            if !modal.author.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("Автор: {}", modal.author))
+                                        .size(12.0)
+                                        .color(p.muted),
+                                );
+                            }
+                            if !modal.description.is_empty() {
+                                ui.add_space(4.0);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(util::shorten(&modal.description, 200))
+                                            .size(12.5)
+                                            .color(p.muted),
+                                    )
+                                    .wrap(),
+                                );
+                            }
                         },
                     );
                     ui.allocate_ui_with_layout(
@@ -1761,6 +1814,21 @@ impl App {
                     self.settings_draft.dark = dark;
                 }
 
+                ui.add_space(6.0);
+                ui.label(RichText::new("Язык").size(13.0).color(p.text));
+                ui.add_space(2.0);
+                let mut lang_code = self.settings_draft.language.clone();
+                ComboBox::from_id_salt("lang_combo")
+                    .width(160.0)
+                    .selected_text(if lang_code == "en" { "English" } else { "Русский" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut lang_code, "ru".to_string(), "Русский");
+                        ui.selectable_value(&mut lang_code, "en".to_string(), "English");
+                    });
+                if lang_code != self.settings_draft.language {
+                    self.settings_draft.language = lang_code;
+                }
+
                 if let Some(err) = &self.settings_error {
                     ui.add_space(8.0);
                     ui.label(RichText::new(err).size(12.5).color(p.danger));
@@ -1819,18 +1887,24 @@ impl App {
             rtl_row(ui, |ui| {
                 if !self.active_downloads.is_empty() {
                     ui.add(Spinner::new().size(13.0).color(p.muted));
-                    let text = if self.active_downloads.len() == 1 {
-                        let name = self
-                            .active_downloads
-                            .values()
-                            .next()
-                            .map(|d| d.filename.as_str())
-                            .unwrap_or("");
-                        format!("Скачиваем: {name}")
+                    if self.active_downloads.len() == 1 {
+                        let dl = self.active_downloads.values().next().unwrap();
+                        let name = &dl.filename;
+                        if dl.total > 0 {
+                            let pct = (dl.downloaded as f64 / dl.total as f64 * 100.0) as u32;
+                            let size_text = format!(
+                                "{} / {}",
+                                util::human_size(dl.downloaded),
+                                util::human_size(dl.total)
+                            );
+                            ui.label(RichText::new(format!("Скачиваем: {name} ({pct}%)")).size(12.0).color(p.text));
+                            ui.label(RichText::new(size_text).size(11.0).color(p.faint));
+                        } else {
+                            ui.label(RichText::new(format!("Скачиваем: {name}")).size(12.0).color(p.text));
+                        }
                     } else {
-                        format!("Скачиваем файлов: {}", self.active_downloads.len())
-                    };
-                    ui.label(RichText::new(text).size(12.0).color(p.text));
+                        ui.label(RichText::new(format!("Скачиваем файлов: {}", self.active_downloads.len())).size(12.0).color(p.text));
+                    }
                 } else if self.loading_search {
                     ui.add(Spinner::new().size(13.0).color(p.muted));
                     ui.label(RichText::new("Ищем моды…").size(12.0).color(p.muted));

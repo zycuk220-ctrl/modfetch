@@ -35,7 +35,7 @@ fn modrinth_search_files_and_download() {
     assert!(file.loaders.iter().any(|l| l == "fabric"));
 
     let dir = std::env::temp_dir().join(format!("modfetch-live-{}", std::process::id()));
-    let downloaded = download_file(file.url.as_deref().unwrap(), &dir, &file.filename, &file.hashes, 512 * 1024 * 1024)
+    let downloaded = download_file(file.url.as_deref().unwrap(), &dir, &file.filename, &file.hashes, 512 * 1024 * 1024, None)
         .expect("скачивание файла");
     assert!(downloaded.bytes > 1000);
     assert!(downloaded.path.exists());

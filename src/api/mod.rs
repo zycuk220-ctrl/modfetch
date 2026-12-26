@@ -427,6 +427,7 @@ pub fn download_file(
     filename: &str,
     hashes: &[FileHash],
     max_bytes: u64,
+    progress: Option<std::sync::mpsc::Sender<(u64, u64)>>,
 ) -> Result<Downloaded, String> {
     let safe_name = sanitize_filename(filename);
     if safe_name.is_empty() {
@@ -460,14 +461,32 @@ pub fn download_file(
 
     let capacity = content_length.unwrap_or(0).min(16 * 1024 * 1024) as usize;
     let mut bytes = Vec::with_capacity(capacity);
-    response
-        .into_reader()
-        .take(max_bytes + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Обрыв соединения при загрузке: {e}"))?;
-
-    if bytes.len() as u64 > max_bytes {
+    let mut reader = response.into_reader();
+    let mut buf = [0u8; 8192];
+    let total = content_length.unwrap_or(0);
+    let mut downloaded: u64 = 0;
+    loop {
+        if downloaded > max_bytes {
+            return Err("Файл слишком большой для загрузки".to_string());
+        }
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("Обрыв соединения при загрузке: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        downloaded += n as u64;
+        if let Some(ref tx) = progress {
+            let _ = tx.send((downloaded, total));
+        }
+    }
+    if downloaded > max_bytes {
         return Err("Файл слишком большой для загрузки".to_string());
+    }
+
+    if bytes.is_empty() {
+        return Err("Сервер вернул пустой файл".to_string());
     }
     if bytes.is_empty() {
         return Err("Сервер вернул пустой файл".to_string());
