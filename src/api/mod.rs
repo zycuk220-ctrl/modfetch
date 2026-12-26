@@ -43,7 +43,6 @@ pub enum ContentType {
     ResourcePack,
     Shader,
     DataPack,
-    World,
 }
 
 impl ContentType {
@@ -53,7 +52,6 @@ impl ContentType {
             ContentType::ResourcePack => "Ресурс-паки",
             ContentType::Shader => "Шейдеры",
             ContentType::DataPack => "Дата-паки",
-            ContentType::World => "Карты",
         }
     }
 
@@ -64,7 +62,6 @@ impl ContentType {
             ContentType::ResourcePack => "resourcepack",
             ContentType::Shader => "shader",
             ContentType::DataPack => "datapack",
-            ContentType::World => "world",
         }
     }
 
@@ -75,7 +72,6 @@ impl ContentType {
             ContentType::ResourcePack => 12,
             ContentType::Shader => 6552,
             ContentType::DataPack => 6945, // may vary
-            ContentType::World => 17,
         }
     }
 

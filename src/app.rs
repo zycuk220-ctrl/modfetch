@@ -66,6 +66,7 @@ struct SettingsDraft {
     download_dir: String,
     curseforge_api_key: String,
     allow_large_files: bool,
+    dark: bool,
 }
 
 enum WorkerMsg {
@@ -141,6 +142,7 @@ impl App {
                 download_dir: config.download_dir.clone(),
                 curseforge_api_key: config.curseforge_api_key.clone(),
                 allow_large_files: config.allow_large_files,
+                dark: config.dark,
             },
             palette,
             applied_dark: Some(config.dark),
@@ -501,6 +503,7 @@ impl App {
             download_dir: self.config.download_dir.clone(),
             curseforge_api_key: self.config.curseforge_api_key.clone(),
             allow_large_files: self.config.allow_large_files,
+            dark: self.config.dark,
         };
         self.settings_error = None;
         self.key_visible = false;
@@ -519,9 +522,16 @@ impl App {
         self.config.download_dir = dir;
         self.config.curseforge_api_key = key;
         self.config.allow_large_files = self.settings_draft.allow_large_files;
+        let theme_changed = self.settings_draft.dark != self.config.dark;
+        self.config.dark = self.settings_draft.dark;
         self.settings_open = false;
         self.settings_error = None;
         self.persist();
+        if theme_changed {
+            theme::apply(ctx, self.config.dark);
+            self.palette = Palette::new(self.config.dark);
+            self.applied_dark = Some(self.config.dark);
+        }
         self.toast(ToastKind::Success, "Настройки сохранены");
 
         // Если ключ изменился, а выбран CurseForge — сразу обновляем выдачу
@@ -562,18 +572,6 @@ impl App {
                 {
                     open_settings = true;
                 }
-                let theme_label = if self.config.dark {
-                    "Тёмная тема"
-                } else {
-                    "Светлая тема"
-                };
-                if ghost_button(ui, &p, theme_label)
-                    .on_hover_text("Переключить тему")
-                    .clicked()
-                {
-                    self.config.dark = !self.config.dark;
-                    save = true;
-                }
                 for source in [Source::CurseForge, Source::Modrinth] {
                     let selected = self.config.source == source;
                     if seg_button(ui, &p, source.label(), selected).clicked() && !selected {
@@ -597,7 +595,6 @@ impl App {
                             ContentType::ResourcePack,
                             ContentType::Shader,
                             ContentType::DataPack,
-                            ContentType::World,
                         ] {
                             ui.selectable_value(&mut ct, option, option.label());
                         }
@@ -1637,6 +1634,21 @@ impl App {
                         .size(12.5)
                         .color(p.muted),
                 );
+
+                ui.add_space(6.0);
+                ui.label(RichText::new("Тема").size(13.0).color(p.text));
+                ui.add_space(2.0);
+                let mut dark = self.settings_draft.dark;
+                ComboBox::from_id_salt("theme_combo")
+                    .width(160.0)
+                    .selected_text(if dark { "Тёмная" } else { "Светлая" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut dark, true, "Тёмная");
+                        ui.selectable_value(&mut dark, false, "Светлая");
+                    });
+                if dark != self.settings_draft.dark {
+                    self.settings_draft.dark = dark;
+                }
 
                 if let Some(err) = &self.settings_error {
                     ui.add_space(8.0);
