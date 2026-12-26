@@ -1809,6 +1809,10 @@ impl App {
                 });
                 ui.add_space(12.0);
 
+                ScrollArea::vertical()
+                    .id_salt("settings_scroll")
+                    .max_height(400.0)
+                    .show(ui, |ui| {
                 // Папка загрузок
                 ui.label(RichText::new("Папка для модов").size(13.0).color(p.text));
                 ui.add_space(2.0);
@@ -1946,6 +1950,7 @@ impl App {
                     ui.label(RichText::new(err).size(12.5).color(p.danger));
                 }
 
+                });
                 ui.add_space(16.0);
                 ui.separator();
                 ui.add_space(6.0);
@@ -2636,7 +2641,7 @@ fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool) -> O
 
             ui.horizontal_top(|ui| {
                 let gap = ui.spacing().item_spacing.x;
-                let right_w = 132.0;
+                let right_w = 140.0;
                 let left_w = (ui.available_width() - right_w - gap).max(120.0);
                 ui.allocate_ui_with_layout(
                     Vec2::new(left_w, 0.0),
@@ -2681,14 +2686,12 @@ fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool) -> O
                             .truncate(),
                         )
                         .on_hover_text(format!("{} загрузок", item.downloads));
+                        // Star button for favorites
+                        if ui.add(Button::new(if is_favorite { "★" } else { "☆" }).frame(false)).clicked() {
+                            action = Some(CardAction::ToggleFavorite);
+                        }
                     },
                 );
-                // Star button for favorites
-                if ui.add(Button::new(if is_favorite { "★" } else { "☆" }).frame(false)).clicked() {
-                    action = Some(CardAction::ToggleFavorite);
-                }
-                // Star button for favorites - handled in central() via item id
-                // (placeholder, actual toggle done via separate mechanism)
             });
 
             if !item.description.trim().is_empty() {
@@ -2714,7 +2717,7 @@ fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool) -> O
             }
 
             ui.add_space(10.0);
-            rtl_row(ui, |ui| {
+            ui.horizontal(|ui| {
                 if primary_button(ui, p, "Скачать")
                     .on_hover_text("Выбрать версию и скачать файл")
                     .clicked()
