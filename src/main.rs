@@ -33,7 +33,7 @@ fn main() -> eframe::Result<()> {
         .with_title("Modfetch")
         .with_app_id("modfetch")
         .with_inner_size([980.0, 720.0])
-        .with_min_inner_size([720.0, 540.0]);
+        .with_min_inner_size([800.0, 600.0]);
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }

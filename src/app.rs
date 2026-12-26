@@ -586,23 +586,29 @@ impl App {
 
                 ui.add_space(12.0);
 
-                // Тип контента: моды или ресурс-паки.
-                for ct in [
-                    ContentType::Mod,
-                    ContentType::ResourcePack,
-                    ContentType::Shader,
-                    ContentType::DataPack,
-                    ContentType::World,
-                ] {
-                    let selected = self.config.content_type == ct;
-                    if seg_button(ui, &p, ct.label(), selected).clicked() && !selected {
-                        self.config.content_type = ct;
-                        if !ct.has_loaders() {
-                            self.config.loader = Loader::Any;
+                // Тип контента: моды, ресурс-паки, шейдеры и т.д.
+                let mut ct = self.config.content_type;
+                ComboBox::from_id_salt("content_type_combo")
+                    .width(130.0)
+                    .selected_text(ct.label())
+                    .show_ui(ui, |ui| {
+                        for option in [
+                            ContentType::Mod,
+                            ContentType::ResourcePack,
+                            ContentType::Shader,
+                            ContentType::DataPack,
+                            ContentType::World,
+                        ] {
+                            ui.selectable_value(&mut ct, option, option.label());
                         }
-                        save = true;
-                        start_search = true;
+                    });
+                if ct != self.config.content_type {
+                    self.config.content_type = ct;
+                    if !ct.has_loaders() {
+                        self.config.loader = Loader::Any;
                     }
+                    save = true;
+                    start_search = true;
                 }
                 ui.label(RichText::new("Тип").size(12.0).color(p.faint));
             });
@@ -926,7 +932,7 @@ impl App {
             .frame(modal_frame(&p))
             .backdrop_color(backdrop_color(&p))
             .show(ctx, |ui| {
-                ui.set_width(660.0);
+                ui.set_width(ui.available_width().min(660.0).max(400.0));
 
                 // Заголовок
                 ui.horizontal_top(|ui| {
