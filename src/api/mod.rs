@@ -585,6 +585,19 @@ pub fn sanitize_filename(name: &str) -> String {
 // URL helpers
 // ---------------------------------------------------------------------------
 
+/// Проверить последнюю версию Modfetch на GitHub.
+pub fn check_latest_version() -> Option<String> {
+    let url = "https://api.github.com/repos/zycuk220-ctrl/modfetch/releases/latest";
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(15))
+        .user_agent(USER_AGENT)
+        .build();
+    let response = agent.get(url).set("Accept", "application/json").call().ok()?;
+    let value: Value = response.into_json().ok()?;
+    value.get("tag_name").and_then(Value::as_str).map(|s| s.trim_start_matches('v').to_string())
+}
+
 /// Percent-encoding для значений query-параметров (RFC 3986 unreserved).
 pub fn encode_component(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 2);

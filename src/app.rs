@@ -87,11 +87,13 @@ enum WorkerMsg {
         filename: String,
         result: Result<Downloaded, String>,
     },
+    UpdateAvailable(String),
 }
 
 enum CardAction {
     OpenFiles,
     OpenPage,
+    ToggleFavorite,
 }
 
 pub struct App {
@@ -101,6 +103,7 @@ pub struct App {
 
     query_text: String,
     results: Vec<ModSummary>,
+    show_favorites_only: bool,
     total: usize,
     has_searched: bool,
     loading_search: bool,
@@ -125,6 +128,7 @@ pub struct App {
 
     toasts: Vec<Toast>,
 
+    latest_version: Option<String>,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
 
@@ -155,6 +159,7 @@ impl App {
             config,
             query_text: String::new(),
             results: Vec::new(),
+            show_favorites_only: false,
             total: 0,
             has_searched: false,
             loading_search: false,
@@ -173,6 +178,7 @@ impl App {
             active_downloads: HashMap::new(),
             download_seq: 0,
             toasts: Vec::new(),
+            latest_version: None,
             tx,
             rx,
             #[cfg(feature = "autoshot")]
@@ -181,6 +187,19 @@ impl App {
 
         #[cfg(feature = "autoshot")]
         app.autoshot_prepare();
+
+        // Проверка обновлений Modfetch в фоне.
+        let tx = app.tx.clone();
+        let ctx = cc.egui_ctx.clone();
+        thread::spawn(move || {
+            if let Some(version) = api::check_latest_version() {
+                let current = env!("CARGO_PKG_VERSION");
+                if version != current {
+                    let _ = tx.send(WorkerMsg::UpdateAvailable(version));
+                    ctx.request_repaint();
+                }
+            }
+        });
 
         app.start_search(&cc.egui_ctx);
         app
@@ -217,6 +236,13 @@ impl App {
 
     fn start_search(&mut self, ctx: &Context) {
         self.config.game_version = self.config.game_version.trim().to_string();
+        // Сохраняем запрос в историю.
+        let q = self.query_text.trim().to_string();
+        if !q.is_empty() {
+            self.config.search_history.retain(|h| h != &q);
+            self.config.search_history.insert(0, q);
+            self.config.search_history.truncate(10);
+        }
         self.search_seq += 1;
         let seq = self.search_seq;
         self.result_generation += 1;
@@ -496,6 +522,10 @@ impl App {
                         }
                     }
                 }
+                WorkerMsg::UpdateAvailable(version) => {
+                    self.latest_version = Some(version.clone());
+                    self.toast(ToastKind::Success, format!("Доступна новая версия Modfetch: {version}"));
+                }
             }
         }
     }
@@ -645,6 +675,20 @@ impl App {
             }
         });
 
+        // История поиска
+        if !self.config.search_history.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("История:").size(11.5).color(p.faint));
+                for q in self.config.search_history.iter().take(5) {
+                    if ghost_button(ui, &p, q).clicked() {
+                        self.query_text = q.clone();
+                        start_search = true;
+                    }
+                }
+            });
+            ui.add_space(4.0);
+        }
+
         ui.add_space(8.0);
 
         // Фильтры
@@ -718,6 +762,12 @@ impl App {
                     save = true;
                     start_search = true;
                 }
+            }
+            // Фильтр избранных.
+            ui.add_space(6.0);
+            let show_fav = self.show_favorites_only;
+            if ghost_button(ui, &p, if show_fav { "★ Избранное" } else { "☆ Избранное" }).clicked() {
+                self.show_favorites_only = !self.show_favorites_only;
             }
         });
 
@@ -861,15 +911,33 @@ impl App {
         let mut open_item: Option<ModSummary> = None;
         let mut open_page: Option<String> = None;
         let mut load_more = false;
+        let mut toggle_favorite: Option<ModSummary> = None;
+
+        // Фильтр избранных.
+        let display_results: Vec<ModSummary> = if self.show_favorites_only {
+            self.results
+                .iter()
+                .filter(|m| {
+                    let key = format!("{}:{}", m.source.label(), m.id);
+                    self.config.favorites.contains(&key)
+                })
+                .cloned()
+                .collect()
+        } else {
+            self.results.clone()
+        };
 
         ScrollArea::vertical()
             .id_salt(("results", self.result_generation))
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for item in &self.results {
-                    match mod_card(ui, &p, item) {
+                for item in &display_results {
+                    let fav_key = format!("{}:{}", item.source.label(), item.id);
+                    let is_fav = self.config.favorites.contains(&fav_key);
+                    match mod_card(ui, &p, item, is_fav) {
                         Some(CardAction::OpenFiles) => open_item = Some(item.clone()),
                         Some(CardAction::OpenPage) => open_page = Some(item.page_url.clone()),
+                        Some(CardAction::ToggleFavorite) => toggle_favorite = Some(item.clone()),
                         None => {}
                     }
                     ui.add_space(4.0);
@@ -908,6 +976,15 @@ impl App {
             if !util::open_url(&url) {
                 self.toast(ToastKind::Error, "Не удалось открыть браузер".to_string());
             }
+        }
+        if let Some(item) = toggle_favorite {
+            let key = format!("{}:{}", item.source.label(), item.id);
+            if self.config.favorites.contains(&key) {
+                self.config.favorites.retain(|f| f != &key);
+            } else {
+                self.config.favorites.push(key);
+            }
+            self.persist();
         }
         if load_more {
             self.load_more(ui.ctx());
@@ -2360,7 +2437,7 @@ fn category_label(raw: &str) -> String {
 }
 
 /// Карточка мода в списке результатов.
-fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary) -> Option<CardAction> {
+fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool) -> Option<CardAction> {
     let mut action = None;
     Frame::new()
         .fill(p.panel)
@@ -2419,6 +2496,12 @@ fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary) -> Option<CardAction> {
                         .on_hover_text(format!("{} загрузок", item.downloads));
                     },
                 );
+                // Star button for favorites
+                if ui.add(Button::new(if is_favorite { "★" } else { "☆" }).frame(false)).clicked() {
+                    action = Some(CardAction::ToggleFavorite);
+                }
+                // Star button for favorites - handled in central() via item id
+                // (placeholder, actual toggle done via separate mechanism)
             });
 
             if !item.description.trim().is_empty() {

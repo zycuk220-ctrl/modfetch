@@ -35,6 +35,12 @@ pub struct Config {
     pub curseforge_api_key: String,
     /// Разрешать скачивание файлов больше 512 МБ без подтверждения.
     pub allow_large_files: bool,
+    /// История поиска (последние запросы).
+    pub search_history: Vec<String>,
+    /// Избранные моды (id мода + источник).
+    pub favorites: Vec<String>,
+    /// Язык интерфейса ("ru" или "en").
+    pub language: String,
 }
 
 impl Default for Config {
@@ -52,6 +58,9 @@ impl Default for Config {
             download_dir_datapacks: String::new(),
             curseforge_api_key: String::new(),
             allow_large_files: false,
+            search_history: Vec::new(),
+            favorites: Vec::new(),
+            language: "ru".to_string(),
         }
     }
 }
@@ -195,6 +204,9 @@ mod tests {
             download_dir_datapacks: String::new(),
             curseforge_api_key: "secret-key".into(),
             allow_large_files: false,
+            search_history: Vec::new(),
+            favorites: Vec::new(),
+            language: "ru".to_string(),
         };
 
         cfg.save_to(&path).unwrap();
