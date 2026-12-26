@@ -5,7 +5,7 @@
 use serde_json::Value;
 
 use super::{
-    build_url, http_json, str_field, string_array, ContentType, Dependency, DependencyType, FileHash,
+    build_url, http_json, str_field, string_array, Dependency, DependencyType, FileHash,
     HashAlgo, HttpError, Loader, ModFile, ModSummary, ReleaseType, SearchPage, SearchQuery, Sort,
     Source,
 };
