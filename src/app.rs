@@ -644,7 +644,7 @@ impl App {
                     .color(p.faint),
             );
             rtl_row(ui, |ui| {
-                if ghost_button(ui, &p, "Установленные")
+                if ghost_button(ui, &p, crate::lang::tr(&self.config, "installed"))
                     .on_hover_text("Список модов в папке загрузок")
                     .clicked()
                 {
@@ -656,7 +656,7 @@ impl App {
                 {
                     self.profiles_open = true;
                 }
-                if ghost_button(ui, &p, "Настройки")
+                if ghost_button(ui, &p, crate::lang::tr(&self.config, "settings"))
                     .on_hover_text("Папка загрузок и ключ CurseForge")
                     .clicked()
                 {
@@ -802,7 +802,7 @@ impl App {
                 || self.config.sort != Sort::Relevance;
             if has_filters {
                 ui.add_space(6.0);
-                if ghost_button(ui, &p, "Сбросить")
+                if ghost_button(ui, &p, crate::lang::tr(&self.config, "reset"))
                     .on_hover_text("Очистить запрос и фильтры")
                     .clicked()
                 {
