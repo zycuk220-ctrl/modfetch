@@ -8,9 +8,8 @@ license = "MIT"
 readme = "README.md"
 keywords = ["minecraft", "mods", "modrinth", "curseforge", "downloader"]
 categories = ["gui"]
-# Заполните после публикации репозитория:
-# repository = "https://github.com/USERNAME/modfetch"
-# homepage = "https://github.com/USERNAME/modfetch"
+repository = "https://github.com/zycuk220-ctrl/modfetch"
+homepage = "https://github.com/zycuk220-ctrl/modfetch"
 
 [features]
 # Служебная фича для автоскриншотов при разработке (не нужна пользователям).
