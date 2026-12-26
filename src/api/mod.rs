@@ -24,7 +24,7 @@ pub const USER_AGENT: &str = concat!(
 pub const CF_KEY_MISSING: &str = "Для CurseForge нужен бесплатный API-ключ. Откройте настройки и вставьте ключ с console.curseforge.com.";
 
 /// Максимальный размер скачиваемого файла (защита от гигантских ответов).
-const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+pub(crate) const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -32,6 +32,40 @@ pub enum Source {
     #[default]
     Modrinth,
     CurseForge,
+}
+
+/// Тип контента для поиска: моды или ресурс-паки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ContentType {
+    #[default]
+    Mod,
+    ResourcePack,
+}
+
+impl ContentType {
+    pub fn label(self) -> &'static str {
+        match self {
+            ContentType::Mod => "Моды",
+            ContentType::ResourcePack => "Ресурс-паки",
+        }
+    }
+
+    /// project_type для Modrinth API.
+    pub fn modrinth(self) -> &'static str {
+        match self {
+            ContentType::Mod => "mod",
+            ContentType::ResourcePack => "resourcepack",
+        }
+    }
+
+    /// classId для CurseForge API.
+    pub fn curseforge(self) -> u32 {
+        match self {
+            ContentType::Mod => 6,
+            ContentType::ResourcePack => 12,
+        }
+    }
 }
 
 impl Source {
@@ -234,6 +268,7 @@ pub struct SearchQuery {
     pub sort: Sort,
     pub offset: usize,
     pub limit: usize,
+    pub content_type: ContentType,
 }
 
 #[derive(Clone, Debug)]
@@ -378,6 +413,7 @@ pub fn download_file(
     dir: &Path,
     filename: &str,
     hashes: &[FileHash],
+    max_bytes: u64,
 ) -> Result<Downloaded, String> {
     let safe_name = sanitize_filename(filename);
     if safe_name.is_empty() {
@@ -404,7 +440,7 @@ pub fn download_file(
         .header("Content-Length")
         .and_then(|value| value.parse::<u64>().ok());
     if let Some(len) = content_length {
-        if len > MAX_DOWNLOAD_BYTES {
+        if len > max_bytes {
             return Err("Файл слишком большой для загрузки".to_string());
         }
     }
@@ -413,11 +449,11 @@ pub fn download_file(
     let mut bytes = Vec::with_capacity(capacity);
     response
         .into_reader()
-        .take(MAX_DOWNLOAD_BYTES + 1)
+        .take(max_bytes + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Обрыв соединения при загрузке: {e}"))?;
 
-    if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+    if bytes.len() as u64 > max_bytes {
         return Err("Файл слишком большой для загрузки".to_string());
     }
     if bytes.is_empty() {

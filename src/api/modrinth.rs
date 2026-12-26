@@ -34,7 +34,7 @@ fn sanitize_facet_value(input: &str) -> String {
 
 pub fn search(query: &SearchQuery) -> Result<SearchPage, String> {
     let version = sanitize_facet_value(&query.game_version);
-    let mut facets = vec![r#"["project_type:mod"]"#.to_string()];
+    let mut facets = vec![format!(r#"["project_type:{}"]"#, query.content_type.modrinth())];
     if !version.is_empty() {
         facets.push(format!(r#"["versions:{version}"]"#));
     }

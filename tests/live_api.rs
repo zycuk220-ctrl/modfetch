@@ -3,7 +3,7 @@
 //! Запуск: `cargo test --test live_api -- --ignored --nocapture`
 //! Для CurseForge дополнительно нужен `CURSEFORGE_API_KEY`.
 
-use modfetch::api::{self, download_file, fetch_files, search, Loader, SearchQuery, Sort, Source};
+use modfetch::api::{self, download_file, fetch_files, search, ContentType, Loader, SearchQuery, Sort, Source};
 
 #[test]
 #[ignore = "требует доступ в интернет"]
@@ -15,6 +15,7 @@ fn modrinth_search_files_and_download() {
         sort: Sort::Downloads,
         offset: 0,
         limit: 5,
+        content_type: ContentType::Mod,
     };
     let page = search(Source::Modrinth, &query, "").expect("поиск Modrinth");
     assert!(!page.items.is_empty(), "ничего не найдено");
@@ -34,7 +35,7 @@ fn modrinth_search_files_and_download() {
     assert!(file.loaders.iter().any(|l| l == "fabric"));
 
     let dir = std::env::temp_dir().join(format!("modfetch-live-{}", std::process::id()));
-    let downloaded = download_file(file.url.as_deref().unwrap(), &dir, &file.filename, &file.hashes)
+    let downloaded = download_file(file.url.as_deref().unwrap(), &dir, &file.filename, &file.hashes, 512 * 1024 * 1024)
         .expect("скачивание файла");
     assert!(downloaded.bytes > 1000);
     assert!(downloaded.path.exists());
@@ -61,6 +62,7 @@ fn modrinth_bad_loader_filter_returns_empty_or_error() {
         sort: Sort::Relevance,
         offset: 0,
         limit: 5,
+        content_type: ContentType::Mod,
     };
     let page = search(Source::Modrinth, &query, "").expect("поиск не должен падать");
     assert_eq!(page.items.len(), 0);
@@ -81,6 +83,7 @@ fn curseforge_live_search_and_files_if_key_present() {
         sort: Sort::Downloads,
         offset: 0,
         limit: 5,
+        content_type: ContentType::Mod,
     };
     let page = search(Source::CurseForge, &query, &key).expect("поиск CurseForge");
     assert!(!page.items.is_empty(), "ничего не найдено в CurseForge");
@@ -108,6 +111,7 @@ fn missing_key_is_reported_without_network() {
         sort: Sort::Relevance,
         offset: 0,
         limit: 5,
+        content_type: ContentType::Mod,
     };
     let err = search(Source::CurseForge, &query, "").unwrap_err();
     assert_eq!(err, api::CF_KEY_MISSING);

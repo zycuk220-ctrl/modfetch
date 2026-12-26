@@ -9,7 +9,6 @@ readme = "README.md"
 keywords = ["minecraft", "mods", "modrinth", "curseforge", "downloader"]
 categories = ["gui"]
 repository = "https://github.com/zycuk220-ctrl/modfetch"
-homepage = "https://github.com/zycuk220-ctrl/modfetch"
 
 [features]
 # Служебная фича для автоскриншотов при разработке (не нужна пользователям).

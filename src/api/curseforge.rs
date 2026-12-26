@@ -5,15 +5,15 @@
 use serde_json::Value;
 
 use super::{
-    build_url, http_json, str_field, string_array, Dependency, DependencyType, FileHash, HashAlgo,
-    HttpError, Loader, ModFile, ModSummary, ReleaseType, SearchPage, SearchQuery, Sort, Source,
+    build_url, http_json, str_field, string_array, ContentType, Dependency, DependencyType, FileHash,
+    HashAlgo, HttpError, Loader, ModFile, ModSummary, ReleaseType, SearchPage, SearchQuery, Sort,
+    Source,
 };
 
 const BASE: &str = "https://api.curseforge.com/v1";
 /// Minecraft в классификации CurseForge.
 const MINECRAFT_GAME_ID: u32 = 432;
-/// Раздел «моды» (mc-mods).
-const MODS_CLASS_ID: u32 = 6;
+
 const PAGE_SIZE_MAX: usize = 50;
 
 fn map_http_error(err: HttpError) -> String {
@@ -47,7 +47,7 @@ fn search_params(query: &SearchQuery) -> Vec<(&'static str, String)> {
     let game_version = query.game_version.trim();
     let mut params: Vec<(&'static str, String)> = vec![
         ("gameId", MINECRAFT_GAME_ID.to_string()),
-        ("classId", MODS_CLASS_ID.to_string()),
+        ("classId", query.content_type.curseforge().to_string()),
         ("index", query.offset.to_string()),
         ("pageSize", query.limit.clamp(1, PAGE_SIZE_MAX).to_string()),
         (
@@ -358,6 +358,7 @@ mod tests {
             sort: Sort::Relevance,
             offset: 20,
             limit: 20,
+            content_type: ContentType::Mod,
         }
     }
 

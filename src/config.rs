@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::api::{Loader, Sort, Source};
+use crate::api::{ContentType, Loader, Sort, Source};
 use crate::util::{expand_tilde, home_dir};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -19,12 +19,16 @@ pub struct Config {
     pub sort: Sort,
     /// Фильтр загрузчика.
     pub loader: Loader,
+    /// Тип контента: моды или ресурс-паки.
+    pub content_type: ContentType,
     /// Фильтр версии игры (пустая строка = любая).
     pub game_version: String,
     /// Папка для сохранения модов.
     pub download_dir: String,
     /// Личный API-ключ CurseForge (не обязателен для Modrinth).
     pub curseforge_api_key: String,
+    /// Разрешать скачивание файлов больше 512 МБ без подтверждения.
+    pub allow_large_files: bool,
 }
 
 impl Default for Config {
@@ -34,9 +38,11 @@ impl Default for Config {
             source: Source::Modrinth,
             sort: Sort::Relevance,
             loader: Loader::Any,
+            content_type: ContentType::Mod,
             game_version: String::new(),
             download_dir: default_download_dir().to_string_lossy().into_owned(),
             curseforge_api_key: String::new(),
+            allow_large_files: false,
         }
     }
 }
@@ -143,9 +149,11 @@ mod tests {
             source: Source::CurseForge,
             sort: Sort::Downloads,
             loader: Loader::NeoForge,
+            content_type: ContentType::Mod,
             game_version: "1.21.1".into(),
             download_dir: "/tmp/my mods".into(),
             curseforge_api_key: "secret-key".into(),
+            allow_large_files: false,
         };
 
         cfg.save_to(&path).unwrap();

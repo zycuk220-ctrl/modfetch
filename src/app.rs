@@ -14,8 +14,8 @@ use eframe::egui::{
 };
 
 use crate::api::{
-    self, Dependency, DependencyType, Downloaded, FileHash, Loader, ModFile, ModSummary, ReleaseType,
-    SearchPage, SearchQuery, Sort, Source,
+    self, ContentType, Dependency, DependencyType, Downloaded, FileHash, Loader, ModFile, ModSummary,
+    ReleaseType, SearchPage, SearchQuery, Sort, Source,
 };
 use crate::config::{config_path, Config};
 use crate::theme::{self, blend, Palette};
@@ -62,6 +62,7 @@ enum FilesState {
 struct SettingsDraft {
     download_dir: String,
     curseforge_api_key: String,
+    allow_large_files: bool,
 }
 
 enum WorkerMsg {
@@ -104,6 +105,7 @@ pub struct App {
 
     files_modal: Option<FilesModal>,
     files_seq: u64,
+    pending_large_download: Option<(String, String, Vec<FileHash>, Vec<Dependency>, String, Loader)>,
 
     settings_open: bool,
     installed_mods_open: bool,
@@ -135,6 +137,7 @@ impl App {
             settings_draft: SettingsDraft {
                 download_dir: config.download_dir.clone(),
                 curseforge_api_key: config.curseforge_api_key.clone(),
+                allow_large_files: config.allow_large_files,
             },
             palette,
             applied_dark: Some(config.dark),
@@ -151,6 +154,7 @@ impl App {
             last_searched_version: String::new(),
             files_modal: None,
             files_seq: 0,
+            pending_large_download: None,
             settings_open: false,
             installed_mods_open: false,
             settings_error: None,
@@ -228,6 +232,7 @@ impl App {
             sort: self.config.sort,
             offset: 0,
             limit: PAGE_SIZE,
+            content_type: self.config.content_type,
         };
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -261,6 +266,7 @@ impl App {
             sort: self.config.sort,
             offset: self.results.len(),
             limit: PAGE_SIZE,
+            content_type: self.config.content_type,
         };
         let tx = self.tx.clone();
         let ctx = ctx.clone();
@@ -355,8 +361,14 @@ impl App {
         let source = self.config.source;
         let key = self.config.curseforge_api_key.clone();
         let dir_clone = dir.clone();
+        let allow_large = self.config.allow_large_files;
         thread::spawn(move || {
-            let result = api::download_file(&url, &dir, &filename, &hashes);
+            let max_bytes = if allow_large {
+                u64::MAX
+            } else {
+                api::MAX_DOWNLOAD_BYTES
+            };
+            let result = api::download_file(&url, &dir, &filename, &hashes, max_bytes);
             let _ = tx.send(WorkerMsg::Download {
                 id,
                 filename: filename.clone(),
@@ -371,6 +383,7 @@ impl App {
         if !required_deps.is_empty() {
             let ctx = ctx.clone();
             let dir = dir_clone;
+            let allow_large = allow_large;
             thread::spawn(move || {
                 for dep in required_deps {
                     // Получаем файлы зависимости.
@@ -388,7 +401,8 @@ impl App {
                     }
                     // Скачиваем.
                     if let Some(url) = &file.url {
-                        let _ = api::download_file(url, &dir, &file.filename, &file.hashes);
+                        let max_bytes = if allow_large { u64::MAX } else { api::MAX_DOWNLOAD_BYTES };
+                        let _ = api::download_file(url, &dir, &file.filename, &file.hashes, max_bytes);
                     }
                 }
                 ctx.request_repaint();
@@ -484,6 +498,7 @@ impl App {
         self.settings_draft = SettingsDraft {
             download_dir: self.config.download_dir.clone(),
             curseforge_api_key: self.config.curseforge_api_key.clone(),
+            allow_large_files: self.config.allow_large_files,
         };
         self.settings_error = None;
         self.key_visible = false;
@@ -501,6 +516,7 @@ impl App {
 
         self.config.download_dir = dir;
         self.config.curseforge_api_key = key;
+        self.config.allow_large_files = self.settings_draft.allow_large_files;
         self.settings_open = false;
         self.settings_error = None;
         self.persist();
@@ -565,6 +581,23 @@ impl App {
                     }
                 }
                 ui.label(RichText::new("Источник").size(12.0).color(p.faint));
+
+                ui.add_space(12.0);
+
+                // Тип контента: моды или ресурс-паки.
+                for ct in [ContentType::Mod, ContentType::ResourcePack] {
+                    let selected = self.config.content_type == ct;
+                    if seg_button(ui, &p, ct.label(), selected).clicked() && !selected {
+                        self.config.content_type = ct;
+                        // При выборе ресурс-паков сбрасываем загрузчик (у ресурс-паков нет загрузчиков).
+                        if ct == ContentType::ResourcePack {
+                            self.config.loader = Loader::Any;
+                        }
+                        save = true;
+                        start_search = true;
+                    }
+                }
+                ui.label(RichText::new("Тип").size(12.0).color(p.faint));
             });
         });
 
@@ -610,24 +643,26 @@ impl App {
             }
             version_resp.on_hover_text("Версия Minecraft, например 1.21.1. Enter — применить");
 
-            ui.add_space(6.0);
-            ui.label(RichText::new("Загрузчик").size(12.5).color(p.muted));
-            let mut loader = self.config.loader;
-            let loader_combo = ComboBox::from_id_salt("loader_combo")
-                .width(112.0)
-                .selected_text(loader.label())
-                .show_ui(ui, |ui| {
-                    for option in Loader::ALL {
-                        ui.selectable_value(&mut loader, option, option.label());
-                    }
-                });
-            loader_combo.response.on_hover_text(
-                "Для CurseForge фильтр по загрузчику применяется вместе с версией игры",
-            );
-            if loader != self.config.loader {
-                self.config.loader = loader;
-                save = true;
-                start_search = true;
+            if self.config.content_type == ContentType::Mod {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Загрузчик").size(12.5).color(p.muted));
+                let mut loader = self.config.loader;
+                let loader_combo = ComboBox::from_id_salt("loader_combo")
+                    .width(112.0)
+                    .selected_text(loader.label())
+                    .show_ui(ui, |ui| {
+                        for option in Loader::ALL {
+                            ui.selectable_value(&mut loader, option, option.label());
+                        }
+                    });
+                loader_combo.response.on_hover_text(
+                    "Для CurseForge фильтр по загрузчику применяется вместе с версией игры",
+                );
+                if loader != self.config.loader {
+                    self.config.loader = loader;
+                    save = true;
+                    start_search = true;
+                }
             }
 
             ui.add_space(6.0);
@@ -1286,7 +1321,24 @@ impl App {
             self.request_files(ctx, show_all);
         }
         if let Some((filename, url, hashes, deps)) = download {
-            self.start_download(ctx, filename, url, hashes, deps, restrict_version, restrict_loader);
+            // Проверяем размер файла.
+            let file_size = self
+                .files_modal
+                .as_ref()
+                .and_then(|m| {
+                    if let FilesState::Ready(files) = &m.state {
+                        files.iter().find(|f| f.filename == filename).map(|f| f.size)
+                    } else {
+                        None
+                    }
+                })
+                .flatten();
+            let is_large = file_size.map(|s| s > api::MAX_DOWNLOAD_BYTES).unwrap_or(false);
+            if is_large && !self.config.allow_large_files {
+                self.pending_large_download = Some((filename, url, hashes, deps, restrict_version.clone(), restrict_loader));
+            } else {
+                self.start_download(ctx, filename, url, hashes, deps, restrict_version, restrict_loader);
+            }
         }
         if let Some(url) = open_url {
             if !util::open_url(&url) {
@@ -1295,6 +1347,79 @@ impl App {
         }
         if open_settings {
             self.open_settings();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Модальное окно подтверждения большого файла
+    // -----------------------------------------------------------------------
+
+    fn large_file_modal_ui(&mut self, ctx: &Context) {
+        let Some((filename, url, hashes, deps, version, loader)) = self.pending_large_download.clone() else {
+            return;
+        };
+        let p = self.palette;
+        let mut confirm = false;
+        let mut cancel = false;
+        let mut always_allow = self.config.allow_large_files;
+
+        let response = egui::Modal::new(Id::new("large_file_modal"))
+            .frame(modal_frame(&p))
+            .backdrop_color(backdrop_color(&p))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Большой файл").size(19.0).strong().color(p.text));
+                    rtl_row(ui, |ui| {
+                        if ghost_button(ui, &p, "Закрыть").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+
+                ui.label(
+                    RichText::new(format!(
+                        "Файл «{filename}» превышает 512 МБ. Скачать?"
+                    ))
+                    .size(14.0)
+                    .color(p.text),
+                );
+                ui.add_space(12.0);
+
+                ui.checkbox(
+                    &mut always_allow,
+                    RichText::new("Всегда разрешать большие файлы (сохранить в настройках)").size(12.5).color(p.muted),
+                );
+                ui.add_space(12.0);
+
+                rtl_row(ui, |ui| {
+                    if primary_button(ui, &p, "Скачать").clicked() {
+                        confirm = true;
+                    }
+                    if ghost_button(ui, &p, "Отмена").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if response.backdrop_response.clicked() {
+            cancel = true;
+        }
+        if !response.any_popup_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            cancel = true;
+        }
+
+        if confirm {
+            self.config.allow_large_files = always_allow;
+            if always_allow {
+                self.persist();
+            }
+            self.pending_large_download = None;
+            self.start_download(ctx, filename, url, hashes, deps, version, loader);
+        } else if cancel {
+            self.pending_large_download = None;
         }
     }
 
@@ -1487,6 +1612,17 @@ impl App {
                         .color(p.faint),
                     )
                     .wrap(),
+                );
+
+                ui.add_space(10.0);
+                ui.separator();
+                ui.add_space(6.0);
+
+                ui.checkbox(
+                    &mut self.settings_draft.allow_large_files,
+                    RichText::new("Разрешить скачивание файлов больше 512 МБ без подтверждения")
+                        .size(12.5)
+                        .color(p.muted),
                 );
 
                 if let Some(err) = &self.settings_error {
@@ -1683,6 +1819,7 @@ impl eframe::App for App {
             });
 
         self.files_modal_ui(ctx);
+        self.large_file_modal_ui(ctx);
         self.installed_mods_modal_ui(ctx);
         self.settings_modal_ui(ctx);
         self.toasts_ui(ctx);
