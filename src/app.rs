@@ -1568,7 +1568,7 @@ impl App {
                 ui.add_space(12.0);
 
                 // Папка загрузок
-                ui.label(RichText::new("Папка для загрузок").size(13.0).color(p.text));
+                ui.label(RichText::new("Папка для модов").size(13.0).color(p.text));
                 ui.add_space(2.0);
                 let width = ui.available_width();
                 ui.add_sized(
