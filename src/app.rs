@@ -678,16 +678,17 @@ impl App {
                 let mut ct = self.config.content_type;
                 ComboBox::from_id_salt("content_type_combo")
                     .width(130.0)
-                    .selected_text(ct.label())
+                    .selected_text(match ct {
+                        ContentType::Mod => crate::lang::tr(&self.config, "ct_mod"),
+                        ContentType::ResourcePack => crate::lang::tr(&self.config, "ct_resourcepack"),
+                        ContentType::Shader => crate::lang::tr(&self.config, "ct_shader"),
+                        ContentType::DataPack => crate::lang::tr(&self.config, "ct_datapack"),
+                    })
                     .show_ui(ui, |ui| {
-                        for option in [
-                            ContentType::Mod,
-                            ContentType::ResourcePack,
-                            ContentType::Shader,
-                            ContentType::DataPack,
-                        ] {
-                            ui.selectable_value(&mut ct, option, option.label());
-                        }
+                        ui.selectable_value(&mut ct, ContentType::Mod, crate::lang::tr(&self.config, "ct_mod"));
+                        ui.selectable_value(&mut ct, ContentType::ResourcePack, crate::lang::tr(&self.config, "ct_resourcepack"));
+                        ui.selectable_value(&mut ct, ContentType::Shader, crate::lang::tr(&self.config, "ct_shader"));
+                        ui.selectable_value(&mut ct, ContentType::DataPack, crate::lang::tr(&self.config, "ct_datapack"));
                     });
                 if ct != self.config.content_type {
                     self.config.content_type = ct;
@@ -764,11 +765,19 @@ impl App {
                 let mut loader = self.config.loader;
                 let loader_combo = ComboBox::from_id_salt("loader_combo")
                     .width(112.0)
-                    .selected_text(loader.label())
+                    .selected_text(match loader {
+                        Loader::Any => crate::lang::tr(&self.config, "loader_any"),
+                        Loader::Fabric => crate::lang::tr(&self.config, "loader_fabric"),
+                        Loader::Forge => crate::lang::tr(&self.config, "loader_forge"),
+                        Loader::NeoForge => crate::lang::tr(&self.config, "loader_neoforge"),
+                        Loader::Quilt => crate::lang::tr(&self.config, "loader_quilt"),
+                    })
                     .show_ui(ui, |ui| {
-                        for option in Loader::ALL {
-                            ui.selectable_value(&mut loader, option, option.label());
-                        }
+                        ui.selectable_value(&mut loader, Loader::Any, crate::lang::tr(&self.config, "loader_any"));
+                        ui.selectable_value(&mut loader, Loader::Fabric, crate::lang::tr(&self.config, "loader_fabric"));
+                        ui.selectable_value(&mut loader, Loader::Forge, crate::lang::tr(&self.config, "loader_forge"));
+                        ui.selectable_value(&mut loader, Loader::NeoForge, crate::lang::tr(&self.config, "loader_neoforge"));
+                        ui.selectable_value(&mut loader, Loader::Quilt, crate::lang::tr(&self.config, "loader_quilt"));
                     });
                 loader_combo.response.on_hover_text(
                     crate::lang::tr(&self.config, "loader_hint"),
@@ -785,11 +794,15 @@ impl App {
             let mut sort = self.config.sort;
             ComboBox::from_id_salt("sort_combo")
                 .width(196.0)
-                .selected_text(sort.label())
+                .selected_text(match sort {
+                    Sort::Relevance => crate::lang::tr(&self.config, "sort_relevance"),
+                    Sort::Downloads => crate::lang::tr(&self.config, "sort_downloads"),
+                    Sort::Updated => crate::lang::tr(&self.config, "sort_updated"),
+                })
                 .show_ui(ui, |ui| {
-                    for option in Sort::ALL {
-                        ui.selectable_value(&mut sort, option, option.label());
-                    }
+                    ui.selectable_value(&mut sort, Sort::Relevance, crate::lang::tr(&self.config, "sort_relevance"));
+                    ui.selectable_value(&mut sort, Sort::Downloads, crate::lang::tr(&self.config, "sort_downloads"));
+                    ui.selectable_value(&mut sort, Sort::Updated, crate::lang::tr(&self.config, "sort_updated"));
                 });
             if sort != self.config.sort {
                 self.config.sort = sort;
@@ -1050,6 +1063,7 @@ impl App {
             return;
         };
         let p = self.palette;
+        let lang = self.config.language.clone();
         let has_filter = !modal.restrict_version.is_empty() || modal.restrict_loader != Loader::Any;
         let active_names: HashSet<String> = self
             .active_downloads
@@ -1329,7 +1343,7 @@ impl App {
                                                         ui.horizontal_wrapped(|ui| {
                                                             ui.spacing_mut().item_spacing =
                                                                 Vec2::new(6.0, 4.0);
-                                                            release_badge(ui, &p, file.release_type);
+                                                            release_badge(ui, &p, file.release_type, &lang);
                                                             let max_versions = 4;
                                                             for version in
                                                                 file.game_versions.iter().take(max_versions)
@@ -2602,19 +2616,24 @@ fn chip(ui: &mut Ui, p: &Palette, text: &str) {
         });
 }
 
-fn release_badge(ui: &mut Ui, p: &Palette, release: ReleaseType) {
+fn release_badge(ui: &mut Ui, p: &Palette, release: ReleaseType, lang: &str) {
     let color = match release {
         ReleaseType::Release => p.success,
         ReleaseType::Beta => p.warning,
         ReleaseType::Alpha => p.danger,
     };
     let fill = blend(p.panel_alt, color, if p.dark { 0.16 } else { 0.10 });
+    let label = match release {
+        ReleaseType::Release => crate::lang::tr_code(lang, "release"),
+        ReleaseType::Beta => crate::lang::tr_code(lang, "beta"),
+        ReleaseType::Alpha => crate::lang::tr_code(lang, "alpha"),
+    };
     Frame::new()
         .fill(fill)
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(7, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(release.label()).size(11.5).color(color));
+            ui.label(RichText::new(label).size(11.5).color(color));
         });
 }
 
@@ -2667,7 +2686,7 @@ fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool, conf
                             if !item.author.is_empty() {
                                 ui.add(
                                     Label::new(
-                                        RichText::new(format!("от {}", item.author))
+                                        RichText::new(format!("{} {}", crate::lang::tr_code(&config.language, "from_author"), item.author))
                                             .size(12.5)
                                             .color(p.muted),
                                     )
@@ -2726,13 +2745,13 @@ fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool, conf
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if primary_button(ui, p, "Скачать")
+                if primary_button(ui, p, crate::lang::tr_code(&config.language, "download"))
                     .on_hover_text(crate::lang::tr(config, "choose_version"))
                     .clicked()
                 {
                     action = Some(CardAction::OpenFiles);
                 }
-                if ghost_button(ui, p, "Открыть страницу")
+                if ghost_button(ui, p, crate::lang::tr_code(&config.language, "open_page"))
                     .on_hover_text(&item.page_url)
                     .clicked()
                 {
