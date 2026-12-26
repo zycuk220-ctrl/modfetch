@@ -23,8 +23,14 @@ pub struct Config {
     pub content_type: ContentType,
     /// Фильтр версии игры (пустая строка = любая).
     pub game_version: String,
-    /// Папка для сохранения модов.
+    /// Папка для сохранения модов (по умолчанию).
     pub download_dir: String,
+    /// Папка для сохранения ресурс-паков (если пустая — используется download_dir).
+    pub download_dir_resourcepacks: String,
+    /// Папка для сохранения шейдеров (если пустая — используется download_dir).
+    pub download_dir_shaders: String,
+    /// Папка для сохранения дата-паков (если пустая — используется download_dir).
+    pub download_dir_datapacks: String,
     /// Личный API-ключ CurseForge (не обязателен для Modrinth).
     pub curseforge_api_key: String,
     /// Разрешать скачивание файлов больше 512 МБ без подтверждения.
@@ -41,6 +47,9 @@ impl Default for Config {
             content_type: ContentType::Mod,
             game_version: String::new(),
             download_dir: default_download_dir().to_string_lossy().into_owned(),
+            download_dir_resourcepacks: String::new(),
+            download_dir_shaders: String::new(),
+            download_dir_datapacks: String::new(),
             curseforge_api_key: String::new(),
             allow_large_files: false,
         }
@@ -83,6 +92,35 @@ impl Config {
     /// Папка загрузки с раскрытым `~`.
     pub fn resolved_download_dir(&self) -> PathBuf {
         expand_tilde(&self.download_dir)
+    }
+
+    /// Папка загрузки для конкретного типа контента.
+    pub fn resolved_download_dir_for(&self, content_type: ContentType) -> PathBuf {
+        let dir = match content_type {
+            ContentType::Mod => &self.download_dir,
+            ContentType::ResourcePack => {
+                if self.download_dir_resourcepacks.trim().is_empty() {
+                    &self.download_dir
+                } else {
+                    &self.download_dir_resourcepacks
+                }
+            }
+            ContentType::Shader => {
+                if self.download_dir_shaders.trim().is_empty() {
+                    &self.download_dir
+                } else {
+                    &self.download_dir_shaders
+                }
+            }
+            ContentType::DataPack => {
+                if self.download_dir_datapacks.trim().is_empty() {
+                    &self.download_dir
+                } else {
+                    &self.download_dir_datapacks
+                }
+            }
+        };
+        expand_tilde(dir)
     }
 }
 
@@ -152,6 +190,9 @@ mod tests {
             content_type: ContentType::Mod,
             game_version: "1.21.1".into(),
             download_dir: "/tmp/my mods".into(),
+            download_dir_resourcepacks: String::new(),
+            download_dir_shaders: String::new(),
+            download_dir_datapacks: String::new(),
             curseforge_api_key: "secret-key".into(),
             allow_large_files: false,
         };

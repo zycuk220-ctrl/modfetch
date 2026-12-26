@@ -64,6 +64,9 @@ enum FilesState {
 
 struct SettingsDraft {
     download_dir: String,
+    download_dir_resourcepacks: String,
+    download_dir_shaders: String,
+    download_dir_datapacks: String,
     curseforge_api_key: String,
     allow_large_files: bool,
     dark: bool,
@@ -140,6 +143,9 @@ impl App {
         let mut app = Self {
             settings_draft: SettingsDraft {
                 download_dir: config.download_dir.clone(),
+                download_dir_resourcepacks: config.download_dir_resourcepacks.clone(),
+                download_dir_shaders: config.download_dir_shaders.clone(),
+                download_dir_datapacks: config.download_dir_datapacks.clone(),
                 curseforge_api_key: config.curseforge_api_key.clone(),
                 allow_large_files: config.allow_large_files,
                 dark: config.dark,
@@ -349,7 +355,7 @@ impl App {
             self.toast(ToastKind::Error, format!("{filename} уже скачивается"));
             return;
         }
-        let dir = self.config.resolved_download_dir();
+        let dir = self.config.resolved_download_dir_for(self.config.content_type);
         self.download_seq += 1;
         let id = self.download_seq;
         self.active_downloads.insert(
@@ -501,6 +507,9 @@ impl App {
     fn open_settings(&mut self) {
         self.settings_draft = SettingsDraft {
             download_dir: self.config.download_dir.clone(),
+            download_dir_resourcepacks: self.config.download_dir_resourcepacks.clone(),
+            download_dir_shaders: self.config.download_dir_shaders.clone(),
+            download_dir_datapacks: self.config.download_dir_datapacks.clone(),
             curseforge_api_key: self.config.curseforge_api_key.clone(),
             allow_large_files: self.config.allow_large_files,
             dark: self.config.dark,
@@ -520,6 +529,9 @@ impl App {
         let key_changed = key != self.config.curseforge_api_key;
 
         self.config.download_dir = dir;
+        self.config.download_dir_resourcepacks = self.settings_draft.download_dir_resourcepacks.trim().to_string();
+        self.config.download_dir_shaders = self.settings_draft.download_dir_shaders.trim().to_string();
+        self.config.download_dir_datapacks = self.settings_draft.download_dir_datapacks.trim().to_string();
         self.config.curseforge_api_key = key;
         self.config.allow_large_files = self.settings_draft.allow_large_files;
         let theme_changed = self.settings_draft.dark != self.config.dark;
@@ -911,7 +923,7 @@ impl App {
             return;
         };
         let p = self.palette;
-        let download_dir = util::display_path(&self.config.resolved_download_dir());
+        let download_dir = util::display_path(&self.config.resolved_download_dir_for(self.config.content_type));
         let has_filter = !modal.restrict_version.is_empty() || modal.restrict_loader != Loader::Any;
         let active_names: HashSet<String> = self
             .active_downloads
@@ -1577,7 +1589,29 @@ impl App {
                     .wrap(),
                 );
 
-                ui.add_space(14.0);
+                ui.add_space(10.0);
+                ui.label(RichText::new("Папки для других типов контента (необязательно)").size(12.5).color(p.muted));
+                ui.add_space(2.0);
+
+                let labels = [
+                    ("Ресурс-паки", &mut self.settings_draft.download_dir_resourcepacks, "~/resourcepacks"),
+                    ("Шейдеры", &mut self.settings_draft.download_dir_shaders, "~/shaders"),
+                    ("Дата-паки", &mut self.settings_draft.download_dir_datapacks, "~/datapacks"),
+                ];
+                for (label, field, hint) in labels {
+                    ui.label(RichText::new(label).size(12.0).color(p.text));
+                    ui.add_space(2.0);
+                    let w = ui.available_width();
+                    ui.add_sized(
+                        [w, 30.0],
+                        TextEdit::singleline(field)
+                            .hint_text(hint)
+                            .margin(Margin::symmetric(10, 6)),
+                    );
+                    ui.add_space(4.0);
+                }
+
+                ui.add_space(10.0);
 
                 // Ключ CurseForge
                 ui.label(RichText::new("API-ключ CurseForge").size(13.0).color(p.text));
@@ -1695,7 +1729,7 @@ impl App {
         ui.horizontal(|ui| {
             let dir_text = format!(
                 "Папка: {}",
-                util::display_path(&self.config.resolved_download_dir())
+                util::display_path(&self.config.resolved_download_dir_for(self.config.content_type))
             );
             if ui
                 .add(Button::new(RichText::new(dir_text).size(12.0).color(p.muted)).frame(false))
