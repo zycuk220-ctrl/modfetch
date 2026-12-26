@@ -39,6 +39,9 @@ struct ActiveDownload {
     filename: String,
 }
 
+/// Параметры отложенной загрузки большого файла.
+type PendingLargeDownload = (String, String, Vec<FileHash>, Vec<Dependency>, String, Loader);
+
 struct FilesModal {
     source: Source,
     mod_id: String,
@@ -105,7 +108,7 @@ pub struct App {
 
     files_modal: Option<FilesModal>,
     files_seq: u64,
-    pending_large_download: Option<(String, String, Vec<FileHash>, Vec<Dependency>, String, Loader)>,
+    pending_large_download: Option<PendingLargeDownload>,
 
     settings_open: bool,
     installed_mods_open: bool,
@@ -383,7 +386,6 @@ impl App {
         if !required_deps.is_empty() {
             let ctx = ctx.clone();
             let dir = dir_clone;
-            let allow_large = allow_large;
             thread::spawn(move || {
                 for dep in required_deps {
                     // Получаем файлы зависимости.
@@ -585,12 +587,17 @@ impl App {
                 ui.add_space(12.0);
 
                 // Тип контента: моды или ресурс-паки.
-                for ct in [ContentType::Mod, ContentType::ResourcePack] {
+                for ct in [
+                    ContentType::Mod,
+                    ContentType::ResourcePack,
+                    ContentType::Shader,
+                    ContentType::DataPack,
+                    ContentType::World,
+                ] {
                     let selected = self.config.content_type == ct;
                     if seg_button(ui, &p, ct.label(), selected).clicked() && !selected {
                         self.config.content_type = ct;
-                        // При выборе ресурс-паков сбрасываем загрузчик (у ресурс-паков нет загрузчиков).
-                        if ct == ContentType::ResourcePack {
+                        if !ct.has_loaders() {
                             self.config.loader = Loader::Any;
                         }
                         save = true;
@@ -643,7 +650,7 @@ impl App {
             }
             version_resp.on_hover_text("Версия Minecraft, например 1.21.1. Enter — применить");
 
-            if self.config.content_type == ContentType::Mod {
+            if self.config.content_type.has_loaders() {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Загрузчик").size(12.5).color(p.muted));
                 let mut loader = self.config.loader;

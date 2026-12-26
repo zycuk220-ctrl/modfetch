@@ -30,7 +30,7 @@ src/
 ### Key Data Types (api/mod.rs)
 
 - `Source` enum: `Modrinth`, `CurseForge`
-- `ContentType` enum: `Mod`, `ResourcePack` — determines search filter
+- `ContentType` enum: `Mod`, `ResourcePack`, `Shader`, `DataPack`, `World` — determines search filter
 - `Loader` enum: `Any`, `Fabric`, `Forge`, `NeoForge`, `Quilt` — with `.modrinth()` and `.curseforge()` converters
 - `Sort` enum: `Relevance`, `Downloads`, `Updated` — with `.modrinth_index()`
 - `ReleaseType` enum: `Release`, `Beta`, `Alpha`
@@ -125,7 +125,7 @@ Atomic save: writes to `.tmp` then renames.
 
 ### UI Patterns (app.rs)
 
-- **Top bar**: source switch (Modrinth/CurseForge), content type (Mods/Resource Packs), theme toggle, settings button, installed mods button
+- **Top bar**: source switch (Modrinth/CurseForge), content type (Mods/Resource Packs/Shaders/Data Packs/Worlds), theme toggle, settings button, installed mods button
 - **Search bar**: text input + "Найти" button, Enter key triggers search
 - **Filters row**: version (text), loader (combo, mods only), sort (combo), reset button
 - **Results**: scrollable list of mod cards, "Показать ещё" for pagination

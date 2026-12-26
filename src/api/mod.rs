@@ -34,13 +34,16 @@ pub enum Source {
     CurseForge,
 }
 
-/// Тип контента для поиска: моды или ресурс-паки.
+/// Тип контента для поиска.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ContentType {
     #[default]
     Mod,
     ResourcePack,
+    Shader,
+    DataPack,
+    World,
 }
 
 impl ContentType {
@@ -48,6 +51,9 @@ impl ContentType {
         match self {
             ContentType::Mod => "Моды",
             ContentType::ResourcePack => "Ресурс-паки",
+            ContentType::Shader => "Шейдеры",
+            ContentType::DataPack => "Дата-паки",
+            ContentType::World => "Карты",
         }
     }
 
@@ -56,6 +62,9 @@ impl ContentType {
         match self {
             ContentType::Mod => "mod",
             ContentType::ResourcePack => "resourcepack",
+            ContentType::Shader => "shader",
+            ContentType::DataPack => "datapack",
+            ContentType::World => "world",
         }
     }
 
@@ -64,7 +73,15 @@ impl ContentType {
         match self {
             ContentType::Mod => 6,
             ContentType::ResourcePack => 12,
+            ContentType::Shader => 6552,
+            ContentType::DataPack => 6945, // may vary
+            ContentType::World => 17,
         }
+    }
+
+    /// Имеет ли тип контента загрузчики (Fabric, Forge и т.д.).
+    pub fn has_loaders(self) -> bool {
+        matches!(self, ContentType::Mod)
     }
 }
 
