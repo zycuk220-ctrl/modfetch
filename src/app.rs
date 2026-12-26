@@ -600,6 +600,7 @@ impl App {
         self.config.download_dir_datapacks = self.settings_draft.download_dir_datapacks.trim().to_string();
         self.config.curseforge_api_key = key;
         self.config.allow_large_files = self.settings_draft.allow_large_files;
+        let lang_changed = self.settings_draft.language != self.config.language;
         self.config.language = self.settings_draft.language.clone();
         let theme_changed = self.settings_draft.dark != self.config.dark;
         self.config.dark = self.settings_draft.dark;
@@ -611,7 +612,11 @@ impl App {
             self.palette = Palette::new(self.config.dark);
             self.applied_dark = Some(self.config.dark);
         }
-        self.toast(ToastKind::Success, "Настройки сохранены");
+        if lang_changed {
+            self.toast(ToastKind::Success, "Language changed. Some elements may require restart.");
+        } else {
+            self.toast(ToastKind::Success, "Настройки сохранены");
+        }
 
         // Если ключ изменился, а выбран CurseForge — сразу обновляем выдачу
         // (в том числе чтобы показать ошибку, если ключ стёрли).
@@ -665,7 +670,7 @@ impl App {
                         start_search = true;
                     }
                 }
-                ui.label(RichText::new("Источник").size(12.0).color(p.faint));
+                ui.label(RichText::new(crate::lang::tr(&self.config, "source")).size(12.0).color(p.faint));
 
                 ui.add_space(12.0);
 
@@ -692,7 +697,7 @@ impl App {
                     save = true;
                     start_search = true;
                 }
-                ui.label(RichText::new("Тип").size(12.0).color(p.faint));
+                ui.label(RichText::new(crate::lang::tr(&self.config, "type")).size(12.0).color(p.faint));
             });
         });
 
@@ -1800,9 +1805,9 @@ impl App {
                 ui.set_width(520.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Настройки").size(19.0).strong().color(p.text));
+                    ui.label(RichText::new(crate::lang::tr(&self.config, "settings_title")).size(19.0).strong().color(p.text));
                     rtl_row(ui, |ui| {
-                        if ghost_button(ui, &p, "Закрыть").clicked() {
+                        if ghost_button(ui, &p, crate::lang::tr(&self.config, "close")).clicked() {
                             cancel = true;
                         }
                     });
@@ -1814,7 +1819,7 @@ impl App {
                     .max_height(400.0)
                     .show(ui, |ui| {
                 // Папка загрузок
-                ui.label(RichText::new("Папка для модов").size(13.0).color(p.text));
+                ui.label(RichText::new(crate::lang::tr(&self.config, "download_dir")).size(13.0).color(p.text));
                 ui.add_space(2.0);
                 let width = ui.available_width();
                 ui.add_sized(
@@ -1860,7 +1865,7 @@ impl App {
                 ui.add_space(10.0);
 
                 // Ключ CurseForge
-                ui.label(RichText::new("API-ключ CurseForge").size(13.0).color(p.text));
+                ui.label(RichText::new(crate::lang::tr(&self.config, "cf_key")).size(13.0).color(p.text));
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     let gap = ui.spacing().item_spacing.x;
@@ -1955,10 +1960,10 @@ impl App {
                 ui.separator();
                 ui.add_space(6.0);
                 rtl_row(ui, |ui| {
-                    if primary_button(ui, &p, "Сохранить").clicked() {
+                    if primary_button(ui, &p, crate::lang::tr(&self.config, "save")).clicked() {
                         apply = true;
                     }
-                    if ghost_button(ui, &p, "Отмена").clicked() {
+                    if ghost_button(ui, &p, crate::lang::tr(&self.config, "cancel")).clicked() {
                         cancel = true;
                     }
                 });
