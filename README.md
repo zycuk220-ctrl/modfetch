@@ -9,11 +9,11 @@
 
 | Тёмная тема | Светлая тема |
 | --- | --- |
-| ![Поиск модов, тёмная тема](docs/screenshots/search-dark.png) | ![Поиск модов, светлая тема](docs/screenshots/search-light.png) |
+| ![Поиск модов, тёмная тема](docs/screenshots/search-dark.png?v=2) | ![Поиск модов, светлая тема](docs/screenshots/search-light.png?v=2) |
 
 | Выбор файла | Настройки |
 | --- | --- |
-| ![Выбор файла мода](docs/screenshots/files-dark.png) | ![Настройки](docs/screenshots/settings-light.png) |
+| ![Выбор файла мода](docs/screenshots/files-dark.png?v=2) | ![Настройки](docs/screenshots/settings-light.png?v=2) |
 
 ## Возможности
 
