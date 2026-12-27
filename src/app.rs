@@ -138,6 +138,8 @@ pub struct App {
     installed_mods_open: bool,
     pending_delete_installed: Option<String>,
     pending_delete_all_installed: bool,
+    pending_delete_mask: Option<Vec<String>>,
+    installed_delete_mask: String,
     profiles_open: bool,
     settings_draft: SettingsDraft,
     settings_error: Option<String>,
@@ -158,7 +160,13 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let config = Config::load();
+        let config_path_existed = config_path().exists();
+        let mut config = Config::load();
+        if !config_path_existed {
+            config.dark = util::system_prefers_dark();
+            config.language = "en".to_string();
+            let _ = config.save();
+        }
         let palette = Palette::new(config.dark);
         theme::apply(&cc.egui_ctx, config.dark);
 
@@ -196,6 +204,8 @@ impl App {
             installed_mods_open: false,
             pending_delete_installed: None,
             pending_delete_all_installed: false,
+            pending_delete_mask: None,
+            installed_delete_mask: String::new(),
             profiles_open: false,
             settings_error: None,
             key_visible: false,
@@ -2174,6 +2184,27 @@ impl App {
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [220.0, 26.0],
+                        TextEdit::singleline(&mut self.installed_delete_mask)
+                            .hint_text("маска (например sodium)"),
+                    );
+                    if !mods.is_empty()
+                        && !self.installed_delete_mask.trim().is_empty()
+                        && ghost_button(ui, &p, "Удалить по маске").clicked()
+                    {
+                        let m = self.installed_delete_mask.trim().to_lowercase();
+                        let matches: Vec<String> = mods
+                            .iter()
+                            .filter(|n| n.to_lowercase().contains(&m))
+                            .cloned()
+                            .collect();
+                        if !matches.is_empty() {
+                            self.pending_delete_mask = Some(matches);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
                     if !mods.is_empty()
                         && ghost_button(ui, &p, crate::lang::tr(&self.config, "delete_all"))
                             .clicked()
@@ -2214,7 +2245,8 @@ impl App {
     fn delete_installed_confirm_modal_ui(&mut self, ctx: &Context) {
         let single = self.pending_delete_installed.clone();
         let all = self.pending_delete_all_installed;
-        if single.is_none() && !all {
+        let mask_files = self.pending_delete_mask.clone();
+        if single.is_none() && !all && mask_files.is_none() {
             return;
         }
         let p = self.palette;
@@ -2225,6 +2257,8 @@ impl App {
 
         let title = if let Some(name) = &single {
             crate::lang::tr(&self.config, "delete_file_confirm").replace("{}", name)
+        } else if let Some(files) = &mask_files {
+            format!("Удалить {} файлов по маске?", files.len())
         } else {
             crate::lang::tr(&self.config, "delete_all_confirm")
                 .replace("{}", &mods.len().to_string())
@@ -2262,6 +2296,22 @@ impl App {
                         crate::lang::tr(&self.config, "delete_failed").replace("{}", &e),
                     ),
                 }
+            } else if let Some(files) = mask_files.clone() {
+                let mut failed = 0;
+                for name in &files {
+                    if api::delete_installed_file(&dir, name).is_err() {
+                        failed += 1;
+                    }
+                }
+                if failed == 0 {
+                    self.toast(ToastKind::Success, crate::lang::tr(&self.config, "deleted"));
+                } else {
+                    self.toast(
+                        ToastKind::Error,
+                        crate::lang::tr(&self.config, "delete_failed")
+                            .replace("{}", &format!("{} файлов", failed)),
+                    );
+                }
             } else if all {
                 let mut failed = 0;
                 for name in &mods {
@@ -2281,10 +2331,12 @@ impl App {
             }
             self.pending_delete_installed = None;
             self.pending_delete_all_installed = false;
+            self.pending_delete_mask = None;
         }
         if cancel {
             self.pending_delete_installed = None;
             self.pending_delete_all_installed = false;
+            self.pending_delete_mask = None;
         }
     }
 

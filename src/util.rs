@@ -197,3 +197,67 @@ mod tests {
         assert_eq!(expand_tilde("/tmp/mods"), PathBuf::from("/tmp/mods"));
     }
 }
+
+/// Определить, предпочитает ли система тёмную тему.
+pub fn system_prefers_dark() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::process::Command;
+        if let Ok(out) = Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+            ])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if text.contains("0x0") {
+                return true;
+            }
+            if text.contains("0x1") {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Command;
+        if let Ok(out) = Command::new("defaults")
+            .args(["read", "-g", "AppleInterfaceStyle"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            return text.to_lowercase().contains("dark");
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        use std::process::Command;
+        if let Ok(out) = Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout);
+            if text.contains("dark") {
+                return true;
+            }
+            if text.contains("light") {
+                return false;
+            }
+        }
+        if let Ok(out) = Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            if text.contains("dark") {
+                return true;
+            }
+        }
+        false
+    }
+}

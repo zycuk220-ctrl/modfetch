@@ -63,7 +63,7 @@ impl Default for Config {
             search_history: Vec::new(),
             favorites: Vec::new(),
             profiles: Vec::new(),
-            language: "ru".to_string(),
+            language: "en".to_string(),
         }
     }
 }
