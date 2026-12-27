@@ -907,10 +907,13 @@ impl App {
 
         // Фильтры
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(crate::lang::tr(&self.config, "version"))
-                    .size(12.5)
-                    .color(p.muted),
+            ui.add_sized(
+                [0.0, 30.0],
+                Label::new(
+                    RichText::new(crate::lang::tr(&self.config, "version"))
+                        .size(12.5)
+                        .color(p.muted),
+                ),
             );
             let any_hint = crate::lang::tr(&self.config, "any").to_string();
             let version_resp = ui.add_sized(
@@ -930,10 +933,13 @@ impl App {
 
             if self.config.content_type.has_loaders() {
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::lang::tr(&self.config, "loader"))
-                        .size(12.5)
-                        .color(p.muted),
+                ui.add_sized(
+                    [0.0, 30.0],
+                    Label::new(
+                        RichText::new(crate::lang::tr(&self.config, "loader"))
+                            .size(12.5)
+                            .color(p.muted),
+                    ),
                 );
                 let mut loader = self.config.loader;
                 let loader_combo = ComboBox::from_id_salt("loader_combo")
@@ -983,10 +989,13 @@ impl App {
             }
 
             ui.add_space(6.0);
-            ui.label(
-                RichText::new(crate::lang::tr(&self.config, "sort"))
-                    .size(12.5)
-                    .color(p.muted),
+            ui.add_sized(
+                [0.0, 30.0],
+                Label::new(
+                    RichText::new(crate::lang::tr(&self.config, "sort"))
+                        .size(12.5)
+                        .color(p.muted),
+                ),
             );
             let mut sort = self.config.sort;
             ComboBox::from_id_salt("sort_combo")
@@ -1029,10 +1038,13 @@ impl App {
             cats.dedup();
             if !cats.is_empty() {
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::lang::tr(&self.config, "category"))
-                        .size(12.5)
-                        .color(p.muted),
+                ui.add_sized(
+                    [0.0, 30.0],
+                    Label::new(
+                        RichText::new(crate::lang::tr(&self.config, "category"))
+                            .size(12.5)
+                            .color(p.muted),
+                    ),
                 );
                 ComboBox::from_id_salt("category_combo")
                     .width(140.0)
