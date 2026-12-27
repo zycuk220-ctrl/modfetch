@@ -37,40 +37,9 @@ pub fn current(config: &Config) -> Lang {
 
 /// Перевести ключ по коду языка (для использования в замыканиях).
 pub fn tr_code<'a>(lang_code: &str, key: &'a str) -> &'a str {
-    let lang = Lang::from_code(lang_code);
-    // Use the same match as tr() by constructing a dummy config is not possible.
-    // Instead, duplicate the logic here.
-    match (lang, key) {
-        (Lang::Ru, "author") => "Автор:",
-        (Lang::En, "author") => "Author:",
-        (Lang::Ru, "version_label") => "версия {}",
-        (Lang::En, "version_label") => "version {}",
-        (Lang::Ru, "filter") => "Фильтр:",
-        (Lang::En, "filter") => "Filter:",
-        (Lang::Ru, "files_saved_in") => "Файлы сохраняются в",
-        (Lang::En, "files_saved_in") => "Files are saved to",
-        (Lang::Ru, "large_file_question") => "Файл «{filename}» превышает 512 МБ. Скачать?",
-        (Lang::En, "large_file_question") => "File \"{filename}\" exceeds 512 MB. Download?",
-        (Lang::Ru, "cf_key_storage") => {
-            "Ключ хранится локально в {} и никуда не отправляется, кроме api.curseforge.com."
-        }
-        (Lang::En, "cf_key_storage") => {
-            "Key is stored locally in {} and sent only to api.curseforge.com."
-        }
-        (Lang::Ru, "tilde_hint") => {
-            "Можно использовать ~ для домашней папки. Папка создастся при первой загрузке."
-        }
-        (Lang::En, "tilde_hint") => {
-            "You can use ~ for home folder. Folder will be created on first download."
-        }
-        (Lang::Ru, "failed_open_folder") => "Не удалось открыть папку {}",
-        (Lang::En, "failed_open_folder") => "Failed to open folder {}",
-        (Lang::Ru, "from_author") => "от",
-        (Lang::En, "from_author") => "from",
-        (Lang::Ru, "no_files_for_filter") => "Для выбранных версии и загрузчика файлов не найдено.",
-        (Lang::En, "no_files_for_filter") => "No files found for the selected version and loader.",
-        _ => key,
-    }
+    let mut cfg = Config::default();
+    cfg.language = lang_code.to_string();
+    tr(&cfg, key)
 }
 
 /// Перевести ключ (статические строки).

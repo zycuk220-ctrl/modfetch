@@ -4,35 +4,62 @@ use std::path::{Path, PathBuf};
 
 /// Компактное число загрузок: 1234 -> "1,2 тыс.", 269823137 -> "269,8 млн".
 pub fn human_count(n: u64) -> String {
+    human_count_lang(n, "ru")
+}
+
+/// То же, с учётом языка ("ru"/"en").
+pub fn human_count_lang(n: u64, lang: &str) -> String {
+    let en = lang == "en";
+    let (billion, million, thousand) = if en {
+        ("B", "M", "K")
+    } else {
+        ("млрд", "млн", "тыс.")
+    };
+    let sep = if en { "." } else { "," };
     if n >= 1_000_000_000 {
-        format_decimal(n as f64 / 1_000_000_000.0, "млрд")
+        format_decimal(n as f64 / 1_000_000_000.0, billion, sep)
     } else if n >= 1_000_000 {
-        format_decimal(n as f64 / 1_000_000.0, "млн")
+        format_decimal(n as f64 / 1_000_000.0, million, sep)
     } else if n >= 1_000 {
-        format_decimal(n as f64 / 1_000.0, "тыс.")
+        format_decimal(n as f64 / 1_000.0, thousand, sep)
     } else {
         n.to_string()
     }
 }
 
-fn format_decimal(value: f64, suffix: &str) -> String {
+fn format_decimal(value: f64, suffix: &str, sep: &str) -> String {
     let rounded = (value * 10.0).round() / 10.0;
-    let text = format!("{rounded:.1}").replace('.', ",");
-    let text = text.trim_end_matches(",0").to_string();
+    let text = format!("{rounded:.1}").replace('.', sep);
+    let text = text.trim_end_matches(&format!("{sep}0")).to_string();
     format!("{text} {suffix}")
 }
 
 /// Размер файла: 2228088 -> "2,1 МБ".
 pub fn human_size(bytes: u64) -> String {
+    human_size_lang(bytes, "ru")
+}
+
+/// То же, с учётом языка ("ru"/"en").
+pub fn human_size_lang(bytes: u64, lang: &str) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
-    let b = bytes as f64;
-    if b >= MB {
-        format!("{:.1} МБ", b / MB).replace('.', ",")
-    } else if b >= KB {
-        format!("{:.0} КБ", b / KB)
+    const GB: f64 = MB * 1024.0;
+    let en = lang == "en";
+    let (gb_s, mb_s, kb_s, b_s) = if en {
+        ("GB", "MB", "KB", "B")
     } else {
-        format!("{bytes} Б")
+        ("ГБ", "МБ", "КБ", "Б")
+    };
+    let sep = if en { "." } else { "," };
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.1} {}", b / GB, gb_s).replace('.', sep)
+    } else if b >= MB {
+        format!("{:.1} {}", b / MB, mb_s).replace('.', sep)
+    } else if b >= KB {
+        format!("{:.0} {}", b / KB, kb_s)
+    } else {
+        format!("{bytes} {b_s}")
     }
 }
 

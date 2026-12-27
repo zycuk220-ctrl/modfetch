@@ -1613,7 +1613,10 @@ impl App {
                                                         });
                                                         ui.add_space(4.0);
                                                         let size_text = match file.size {
-                                                            Some(size) => util::human_size(size),
+                                                            Some(size) => util::human_size_lang(
+                                                                size,
+                                                                &self.config.language,
+                                                            ),
                                                             None => crate::lang::tr(
                                                                 &self.config,
                                                                 "no_size",
@@ -1623,7 +1626,10 @@ impl App {
                                                         let downloads_text = if file.downloads > 0 {
                                                             format!(
                                                                 "{} {}",
-                                                                util::human_count(file.downloads),
+                                                                util::human_count_lang(
+                                                                    file.downloads,
+                                                                    &self.config.language
+                                                                ),
                                                                 crate::lang::tr(
                                                                     &self.config,
                                                                     "downloads"
@@ -2573,8 +2579,8 @@ impl App {
                             let pct = (dl.downloaded as f64 / dl.total as f64 * 100.0) as u32;
                             let size_text = format!(
                                 "{} / {}",
-                                util::human_size(dl.downloaded),
-                                util::human_size(dl.total)
+                                util::human_size_lang(dl.downloaded, &self.config.language),
+                                util::human_size_lang(dl.total, &self.config.language)
                             );
                             ui.label(
                                 RichText::new(format!(
@@ -3295,7 +3301,7 @@ fn mod_card(
                             Label::new(
                                 RichText::new(format!(
                                     "{} {}",
-                                    util::human_count(item.downloads),
+                                    util::human_count_lang(item.downloads, &config.language),
                                     crate::lang::tr_code(&config.language, "downloads")
                                 ))
                                 .size(12.0)
