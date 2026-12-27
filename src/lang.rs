@@ -141,6 +141,10 @@ pub fn tr<'a>(config: &Config, key: &'a str) -> &'a str {
         // Mod card
         (Lang::Ru, "downloads") => "загрузок",
         (Lang::En, "downloads") => "downloads",
+        (Lang::Ru, "category") => "Категория",
+        (Lang::En, "category") => "Category",
+        (Lang::Ru, "all") => "Все",
+        (Lang::En, "all") => "All",
         (Lang::Ru, "favorites") => "Избранное",
         (Lang::En, "favorites") => "Favorites",
         (Lang::Ru, "download") => "Скачать",

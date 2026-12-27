@@ -1029,16 +1029,24 @@ impl App {
             cats.dedup();
             if !cats.is_empty() {
                 ui.add_space(6.0);
-                ui.label(RichText::new("Категория").size(12.5).color(p.muted));
+                ui.label(
+                    RichText::new(crate::lang::tr(&self.config, "category"))
+                        .size(12.5)
+                        .color(p.muted),
+                );
                 ComboBox::from_id_salt("category_combo")
                     .width(140.0)
                     .selected_text(if self.category_filter.is_empty() {
-                        "Все".to_string()
+                        crate::lang::tr(&self.config, "all").to_string()
                     } else {
                         self.category_filter.clone()
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.category_filter, String::new(), "Все");
+                        ui.selectable_value(
+                            &mut self.category_filter,
+                            String::new(),
+                            crate::lang::tr(&self.config, "all"),
+                        );
                         for c in &cats {
                             ui.selectable_value(&mut self.category_filter, c.clone(), c.clone());
                         }
