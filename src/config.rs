@@ -136,9 +136,9 @@ impl Config {
     }
 }
 
-/// `~/mods` по умолчанию.
+/// `~/Downloads` по умолчанию.
 pub fn default_download_dir() -> PathBuf {
-    home_dir().join("mods")
+    home_dir().join("Downloads")
 }
 
 /// Папка конфигурации приложения по правилам ОС.
@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(cfg.loader, Loader::Any);
         assert_eq!(cfg.sort, Sort::Relevance);
         assert!(cfg.curseforge_api_key.is_empty());
-        assert!(cfg.download_dir.ends_with("mods"));
+        assert!(cfg.download_dir.ends_with("Downloads"));
     }
 
     #[test]

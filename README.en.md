@@ -18,7 +18,7 @@ Open source, MIT license.
 - **Resource packs, shaders, data packs:** search and download various content types (Type switcher in the header).
 - **Filters:** Minecraft version, loader (Fabric, Forge, NeoForge, Quilt), sort by relevance, downloads, or update date.
 - **File selection:** list of mod versions with filters, size, release type (Release/Beta/Alpha), supported versions and loaders, download count. "Show all versions" fallback.
-- **Download to a chosen folder** (default `~/mods`) in the background. File is written to a temporary `.part` and renamed only after full download.
+- **Download to a chosen folder** (default `~/Downloads`) in the background. File is written to a temporary `.part` and renamed only after full download.
 - **Automatic dependency download:** required dependencies are downloaded automatically if missing.
 - **Integrity check:** downloaded files are verified by hashes (SHA-1, SHA-512, MD5).
 - **Installed mods list:** "Installed" button shows all mods in the download folder.
@@ -93,7 +93,7 @@ Windows and macOS need only the standard Rust toolchain. The project builds with
 | What | Linux | macOS | Windows |
 | --- | --- | --- | --- |
 | Settings | `~/.config/modfetch/config.json` | `~/Library/Application Support/Modfetch/config.json` | `%APPDATA%\Modfetch\config.json` |
-| Default downloads | `~/mods` | `~/mods` | `~/mods` |
+| Default downloads | `~/Downloads` | `~/Downloads` | `~/Downloads` |
 
 `config.json` stores theme, last filters, download folder and CurseForge API key. The key is stored locally in plain text — do not share the settings file or commit it.
 
