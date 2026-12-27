@@ -136,6 +136,8 @@ pub struct App {
 
     settings_open: bool,
     installed_mods_open: bool,
+    pending_delete_installed: Option<String>,
+    pending_delete_all_installed: bool,
     profiles_open: bool,
     settings_draft: SettingsDraft,
     settings_error: Option<String>,
@@ -192,6 +194,8 @@ impl App {
             pending_large_download: None,
             settings_open: false,
             installed_mods_open: false,
+            pending_delete_installed: None,
+            pending_delete_all_installed: false,
             profiles_open: false,
             settings_error: None,
             key_visible: false,
@@ -2071,6 +2075,8 @@ impl App {
         let dir = self.config.resolved_download_dir();
         let mods = api::list_installed_mods(&dir);
         let mut close = false;
+        let mut delete_one: Option<String> = None;
+        let mut delete_all = false;
 
         let response = egui::Modal::new(Id::new("installed_mods_modal"))
             .frame(modal_frame(&p))
@@ -2133,7 +2139,20 @@ impl App {
                                     .inner_margin(Margin::symmetric(10, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.label(RichText::new(name).size(13.0).color(p.text));
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(name).size(13.0).color(p.text));
+                                            rtl_row(ui, |ui| {
+                                                if ghost_button(
+                                                    ui,
+                                                    &p,
+                                                    crate::lang::tr(&self.config, "delete"),
+                                                )
+                                                .clicked()
+                                                {
+                                                    delete_one = Some(name.clone());
+                                                }
+                                            });
+                                        });
                                     });
                                 ui.add_space(4.0);
                             }
@@ -2141,11 +2160,20 @@ impl App {
                 }
 
                 ui.add_space(6.0);
-                rtl_row(ui, |ui| {
-                    if ghost_button(ui, &p, crate::lang::tr(&self.config, "open_folder")).clicked()
+                ui.horizontal(|ui| {
+                    if !mods.is_empty()
+                        && ghost_button(ui, &p, crate::lang::tr(&self.config, "delete_all"))
+                            .clicked()
                     {
-                        let _ = util::open_url(&format!("file://{}", dir.display()));
+                        delete_all = true;
                     }
+                    rtl_row(ui, |ui| {
+                        if ghost_button(ui, &p, crate::lang::tr(&self.config, "open_folder"))
+                            .clicked()
+                        {
+                            let _ = util::open_url(&format!("file://{}", dir.display()));
+                        }
+                    });
                 });
             });
 
@@ -2155,8 +2183,95 @@ impl App {
         if !response.any_popup_open && ctx.input(|i| i.key_pressed(Key::Escape)) {
             close = true;
         }
+        if let Some(name) = delete_one {
+            self.pending_delete_installed = Some(name);
+        }
+        if delete_all {
+            self.pending_delete_all_installed = true;
+        }
         if close {
             self.installed_mods_open = false;
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Подтверждение удаления установленных файлов
+    // -----------------------------------------------------------------------
+
+    fn delete_installed_confirm_modal_ui(&mut self, ctx: &Context) {
+        let single = self.pending_delete_installed.clone();
+        let all = self.pending_delete_all_installed;
+        if single.is_none() && !all {
+            return;
+        }
+        let p = self.palette;
+        let dir = self.config.resolved_download_dir();
+        let mods = api::list_installed_mods(&dir);
+        let mut confirm = false;
+        let mut cancel = false;
+
+        let title = if let Some(name) = &single {
+            crate::lang::tr(&self.config, "delete_file_confirm").replace("{}", name)
+        } else {
+            crate::lang::tr(&self.config, "delete_all_confirm")
+                .replace("{}", &mods.len().to_string())
+        };
+
+        let response = egui::Modal::new(Id::new("delete_installed_confirm"))
+            .frame(modal_frame(&p))
+            .backdrop_color(backdrop_color(&p))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(RichText::new(title).size(15.0).strong().color(p.text));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if primary_button(ui, &p, crate::lang::tr(&self.config, "delete")).clicked() {
+                        confirm = true;
+                    }
+                    if ghost_button(ui, &p, crate::lang::tr(&self.config, "cancel")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if response.backdrop_response.clicked() {
+            cancel = true;
+        }
+
+        if confirm {
+            if let Some(name) = single.clone() {
+                match api::delete_installed_file(&dir, &name) {
+                    Ok(()) => {
+                        self.toast(ToastKind::Success, crate::lang::tr(&self.config, "deleted"))
+                    }
+                    Err(e) => self.toast(
+                        ToastKind::Error,
+                        crate::lang::tr(&self.config, "delete_failed").replace("{}", &e),
+                    ),
+                }
+            } else if all {
+                let mut failed = 0;
+                for name in &mods {
+                    if api::delete_installed_file(&dir, name).is_err() {
+                        failed += 1;
+                    }
+                }
+                if failed == 0 {
+                    self.toast(ToastKind::Success, crate::lang::tr(&self.config, "deleted"));
+                } else {
+                    self.toast(
+                        ToastKind::Error,
+                        crate::lang::tr(&self.config, "delete_failed")
+                            .replace("{}", &format!("{} файлов", failed)),
+                    );
+                }
+            }
+            self.pending_delete_installed = None;
+            self.pending_delete_all_installed = false;
+        }
+        if cancel {
+            self.pending_delete_installed = None;
+            self.pending_delete_all_installed = false;
         }
     }
 
@@ -2627,6 +2742,7 @@ impl eframe::App for App {
         self.files_modal_ui(ctx);
         self.large_file_modal_ui(ctx);
         self.installed_mods_modal_ui(ctx);
+        self.delete_installed_confirm_modal_ui(ctx);
         self.profiles_modal_ui(ctx);
         self.settings_modal_ui(ctx);
         self.toasts_ui(ctx);

@@ -581,6 +581,24 @@ pub fn list_installed_mods(dir: &Path) -> Vec<String> {
     mods
 }
 
+/// Удалить один установленный файл (только .jar/.zip, безопасное имя).
+pub fn delete_installed_file(dir: &Path, filename: &str) -> Result<(), String> {
+    let safe = sanitize_filename(filename);
+    if safe.is_empty() {
+        return Err("Некорректное имя файла".to_string());
+    }
+    let path = dir.join(&safe);
+    if !path.is_file() {
+        return Err("Файл не найден".to_string());
+    }
+    // Разрешаем удалять только jar/zip, как и в list_installed_mods.
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("jar") | Some("zip") => {}
+        _ => return Err("Неподдерживаемый тип файла".to_string()),
+    }
+    fs::remove_file(&path).map_err(|e| format!("Не удалось удалить: {e}"))
+}
+
 /// Оставить от имени файла только безопасное имя без каталогов.
 pub fn sanitize_filename(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
