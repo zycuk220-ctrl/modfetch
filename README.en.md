@@ -4,6 +4,14 @@
 A lightweight native Rust app for launchers without a built-in mod browser.
 Open source, MIT license.
 
+| Dark theme | Light theme |
+| --- | --- |
+| ![Mod search, dark theme](docs/screenshots/search-dark-v2.png) | ![Mod search, light theme](docs/screenshots/search-light-v2.png) |
+
+| File picker | Settings |
+| --- | --- |
+| ![Mod file picker](docs/screenshots/files-dark-v2.png) | ![Settings](docs/screenshots/settings-light-v2.png) |
+
 ## Features
 
 - **Two sources:** Modrinth (works out of the box, no key) and CurseForge (free personal API key).
