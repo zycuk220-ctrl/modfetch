@@ -37,8 +37,10 @@ pub fn current(config: &Config) -> Lang {
 
 /// Перевести ключ по коду языка (для использования в замыканиях).
 pub fn tr_code<'a>(lang_code: &str, key: &'a str) -> &'a str {
-    let mut cfg = Config::default();
-    cfg.language = lang_code.to_string();
+    let cfg = Config {
+        language: lang_code.to_string(),
+        ..Config::default()
+    };
     tr(&cfg, key)
 }
 

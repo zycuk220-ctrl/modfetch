@@ -1140,24 +1140,27 @@ impl App {
         let mut toggle_favorite: Option<ModSummary> = None;
 
         // Фильтр избранных.
-        let display_results: Vec<ModSummary> = if self.show_favorites_only {
+        let show_fav = self.show_favorites_only;
+        let display_results: Vec<&ModSummary> = if show_fav {
             self.results
                 .iter()
                 .filter(|m| {
                     let key = format!("{}:{}", m.source.label(), m.id);
                     self.config.favorites.contains(&key)
                 })
-                .cloned()
                 .collect()
         } else {
-            self.results.clone()
+            self.results.iter().collect()
         };
 
+        let display_len = display_results.len();
         ScrollArea::vertical()
             .id_salt(("results", self.result_generation))
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for item in &display_results {
+            .show_rows(ui, 150.0, display_len, |ui, range| {
+                let show_footer = range.end >= display_len;
+                for i in range {
+                    let item = display_results[i];
                     let fav_key = format!("{}:{}", item.source.label(), item.id);
                     let is_fav = self.config.favorites.contains(&fav_key);
                     match mod_card(ui, &p, item, is_fav, &self.config) {
@@ -1168,38 +1171,43 @@ impl App {
                     }
                     ui.add_space(4.0);
                 }
-
-                if self.results.len() < self.total {
-                    ui.add_space(6.0);
-                    ui.vertical_centered(|ui| {
-                        if self.loading_more {
-                            ui.add(Spinner::new().size(18.0).color(p.muted));
-                            ui.label(
-                                RichText::new(crate::lang::tr(&self.config, "loading_more"))
-                                    .size(12.0)
-                                    .color(p.muted),
-                            );
-                        } else if ghost_button(ui, &p, crate::lang::tr(&self.config, "show_more"))
+                if show_footer {
+                    if self.results.len() < self.total {
+                        ui.add_space(6.0);
+                        ui.vertical_centered(|ui| {
+                            if self.loading_more {
+                                ui.add(Spinner::new().size(18.0).color(p.muted));
+                                ui.label(
+                                    RichText::new(crate::lang::tr(&self.config, "loading_more"))
+                                        .size(12.0)
+                                        .color(p.muted),
+                                );
+                            } else if ghost_button(
+                                ui,
+                                &p,
+                                crate::lang::tr(&self.config, "show_more"),
+                            )
                             .clicked()
-                        {
-                            load_more = true;
-                        }
-                    });
-                } else if !self.results.is_empty() {
+                            {
+                                load_more = true;
+                            }
+                        });
+                    } else if !self.results.is_empty() {
+                        ui.add_space(8.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} ({})",
+                                    crate::lang::tr(&self.config, "show_all_results"),
+                                    self.results.len()
+                                ))
+                                .size(11.5)
+                                .color(p.faint),
+                            );
+                        });
+                    }
                     ui.add_space(8.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} ({})",
-                                crate::lang::tr(&self.config, "show_all_results"),
-                                self.results.len()
-                            ))
-                            .size(11.5)
-                            .color(p.faint),
-                        );
-                    });
                 }
-                ui.add_space(8.0);
             });
 
         if let Some(item) = open_item {
