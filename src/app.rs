@@ -906,7 +906,7 @@ impl App {
         ui.add_space(8.0);
 
         // Фильтры
-        ui.horizontal_wrapped(|ui| {
+        ui.horizontal(|ui| {
             ui.label(
                 RichText::new(crate::lang::tr(&self.config, "version"))
                     .size(12.5)
