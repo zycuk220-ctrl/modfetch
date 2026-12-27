@@ -136,9 +136,42 @@ impl Config {
     }
 }
 
-/// `~/Downloads` по умолчанию.
+/// Папка «Загрузки» по умолчанию с учётом ОС.
 pub fn default_download_dir() -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        // Учитываем XDG_DOWNLOAD_DIR, если задан.
+        if let Some(path) = xdg_download_dir() {
+            return path;
+        }
+    }
     home_dir().join("Downloads")
+}
+
+#[cfg(target_os = "linux")]
+fn xdg_download_dir() -> Option<PathBuf> {
+    // Читаем ~/.config/user-dirs.dirs
+    let home = home_dir();
+    let file = home.join(".config/user-dirs.dirs");
+    let text = std::fs::read_to_string(file).ok()?;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("XDG_DOWNLOAD_DIR=") {
+            let val = rest.trim().trim_matches('"');
+            if val.is_empty() {
+                return None;
+            }
+            // $HOME подстановка
+            if let Some(rest) = val.strip_prefix("$HOME/") {
+                return Some(home.join(rest));
+            }
+            if val == "$HOME" {
+                return Some(home.clone());
+            }
+            return Some(PathBuf::from(val));
+        }
+    }
+    None
 }
 
 /// Папка конфигурации приложения по правилам ОС.
