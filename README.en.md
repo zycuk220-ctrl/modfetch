@@ -32,6 +32,7 @@ Open source, MIT license.
 - **Two languages:** Russian and English, switch in settings.
 - **Progress bar:** shows percent and size of the file being downloaded.
 - **Update check:** Modfetch checks GitHub for a new version on startup.
+- **Mod updates:** "Check for updates" button in the Installed window looks for new versions on Modrinth and offers to update (with dependencies). Not available for CurseForge due to API limitations.
 - **Export/import favorites:** via `modfetch_favorites.json` in the download folder.
 - **Category filter:** filter search results by category.
 - **Notifications and status bar:** shows which files are downloading and where the finished file is saved.
@@ -110,6 +111,7 @@ Modrinth requests use a meaningful `User-Agent` (`Modfetch/<version>`), as Modri
 
 - Modfetch is a **file downloader, not a launcher**: it does not manage profiles or launch the game. Required mod dependencies are downloaded automatically.
 - CurseForge is unavailable without an API key: the app shows a clear hint and a button to settings.
+- Mod update checks work only for Modrinth; CurseForge API does not allow reliably matching a file to a mod.
 - The file list shows up to 150 Modrinth versions and up to 50 CurseForge files matching the filter.
 - Maximum size of a single file without confirmation is 512 MB. Larger files can be downloaded with confirmation or by enabling the option in settings.
 - The app is not affiliated with Modrinth, CurseForge, Overwolf, Mojang or Microsoft; all trademarks belong to their owners.
