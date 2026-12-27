@@ -969,17 +969,12 @@ impl App {
             // Фильтр избранных.
             ui.add_space(6.0);
             let show_fav = self.show_favorites_only;
-            if ghost_button(
-                ui,
-                &p,
-                if show_fav {
-                    "★ Избранное"
-                } else {
-                    "☆ Избранное"
-                },
-            )
-            .clicked()
-            {
+            let fav_label = if show_fav {
+                format!("★ {}", crate::lang::tr(&self.config, "favorites"))
+            } else {
+                format!("☆ {}", crate::lang::tr(&self.config, "favorites"))
+            };
+            if ghost_button(ui, &p, &fav_label).clicked() {
                 self.show_favorites_only = !self.show_favorites_only;
             }
         });
@@ -1627,8 +1622,12 @@ impl App {
                                                         };
                                                         let downloads_text = if file.downloads > 0 {
                                                             format!(
-                                                                "{} загрузок",
-                                                                util::human_count(file.downloads)
+                                                                "{} {}",
+                                                                util::human_count(file.downloads),
+                                                                crate::lang::tr(
+                                                                    &self.config,
+                                                                    "downloads"
+                                                                )
                                                             )
                                                         } else {
                                                             crate::lang::tr(
@@ -3295,15 +3294,20 @@ fn mod_card(
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "{} загрузок",
-                                    util::human_count(item.downloads)
+                                    "{} {}",
+                                    util::human_count(item.downloads),
+                                    crate::lang::tr_code(&config.language, "downloads")
                                 ))
                                 .size(12.0)
                                 .color(p.muted),
                             )
                             .truncate(),
                         )
-                        .on_hover_text(format!("{} загрузок", item.downloads));
+                        .on_hover_text(format!(
+                            "{} {}",
+                            item.downloads,
+                            crate::lang::tr_code(&config.language, "downloads")
+                        ));
                         // Star button for favorites
                         if ui
                             .add(Button::new(if is_favorite { "★" } else { "☆" }).frame(false))
