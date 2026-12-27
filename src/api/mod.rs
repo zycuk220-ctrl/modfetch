@@ -296,6 +296,13 @@ pub struct Downloaded {
     pub bytes: u64,
 }
 
+#[derive(Clone, Debug)]
+pub struct ModUpdate {
+    pub old_filename: String,
+    pub new_file: ModFile,
+    pub new_version: String,
+}
+
 /// Поиск модов в выбранном источнике.
 ///
 /// # Returns

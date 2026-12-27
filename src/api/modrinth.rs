@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::{
     build_url, encode_component, http_json, str_field, string_array, Dependency, DependencyType,
-    FileHash, HashAlgo, HttpError, Loader, ModFile, ModSummary, ReleaseType, SearchPage,
+    FileHash, HashAlgo, HttpError, Loader, ModFile, ModSummary, ModUpdate, ReleaseType, SearchPage,
     SearchQuery, Source,
 };
 
@@ -271,6 +271,187 @@ fn parse_hashes(value: Option<&Value>) -> Vec<FileHash> {
         });
     }
     hashes
+}
+
+/// Проверить обновления установленных модов через Modrinth (по SHA-1 хешу).
+pub fn check_updates_for_dir(dir: &std::path::Path) -> Result<Vec<ModUpdate>, String> {
+    use sha1::{Digest, Sha1};
+    use std::fs;
+    let mut updates = Vec::new();
+    let entries = fs::read_dir(dir).map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext != "jar" && ext != "zip" {
+            continue;
+        }
+        let filename = path.file_name().unwrap().to_string_lossy().to_string();
+        let data = match fs::read(&path) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let mut hasher = Sha1::new();
+        hasher.update(&data);
+        let hash = format!("{:x}", hasher.finalize());
+
+        // Найти версию по хешу.
+        let url = format!("{}/version_file/{}", BASE, hash);
+        let json = match http_json(&url, &[]) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let project_id = match json.get("project_id").and_then(|v| v.as_str()) {
+            Some(s) => s.to_string(),
+            None => continue,
+        };
+        let current_version_id = json
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        // Получить список версий проекта (новейшие первыми).
+        let versions_url = format!("{}/project/{}/version", BASE, project_id);
+        let versions_json = match http_json(&versions_url, &[]) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let arr = match versions_json.as_array() {
+            Some(a) if !a.is_empty() => a,
+            _ => continue,
+        };
+        let latest = &arr[0];
+        let latest_id = latest.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        if latest_id == current_version_id || latest_id.is_empty() {
+            continue;
+        }
+        let latest_version_number = latest
+            .get("version_number")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        // Первый файл последней версии.
+        let files = match latest.get("files").and_then(|v| v.as_array()) {
+            Some(f) if !f.is_empty() => f,
+            _ => continue,
+        };
+        let file = &files[0];
+        let new_filename = file
+            .get("filename")
+            .and_then(|v| v.as_str())
+            .unwrap_or(&filename)
+            .to_string();
+        let url = file
+            .get("url")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if url.is_empty() {
+            continue;
+        }
+        let size = file.get("size").and_then(|v| v.as_u64());
+        let downloads = latest
+            .get("downloads")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let game_versions: Vec<String> = latest
+            .get("game_versions")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let loaders: Vec<String> = latest
+            .get("loaders")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let release_type = match latest.get("version_type").and_then(|v| v.as_str()) {
+            Some("beta") => ReleaseType::Beta,
+            Some("alpha") => ReleaseType::Alpha,
+            _ => ReleaseType::Release,
+        };
+        let mut hashes = Vec::new();
+        if let Some(h) = file.get("hashes") {
+            if let Some(s) = h.get("sha1").and_then(|v| v.as_str()) {
+                hashes.push(FileHash {
+                    algo: HashAlgo::Sha1,
+                    value: s.to_string(),
+                });
+            }
+            if let Some(s) = h.get("sha512").and_then(|v| v.as_str()) {
+                hashes.push(FileHash {
+                    algo: HashAlgo::Sha512,
+                    value: s.to_string(),
+                });
+            }
+            if let Some(s) = h.get("md5").and_then(|v| v.as_str()) {
+                hashes.push(FileHash {
+                    algo: HashAlgo::Md5,
+                    value: s.to_string(),
+                });
+            }
+        }
+        let mut dependencies = Vec::new();
+        if let Some(deps) = latest.get("dependencies").and_then(|v| v.as_array()) {
+            for d in deps {
+                let project_id = d
+                    .get("project_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if project_id.is_empty() {
+                    continue;
+                }
+                let version_id = d
+                    .get("version_id")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                let dep_type = match d.get("dependency_type").and_then(|v| v.as_str()) {
+                    Some("required") => DependencyType::Required,
+                    Some("optional") => DependencyType::Optional,
+                    Some("incompatible") => DependencyType::Incompatible,
+                    Some("embedded") => DependencyType::Embedded,
+                    _ => DependencyType::Required,
+                };
+                dependencies.push(Dependency {
+                    project_id,
+                    version_id,
+                    dependency_type: dep_type,
+                });
+            }
+        }
+
+        let new_file = ModFile {
+            title: latest_version_number.clone(),
+            filename: new_filename,
+            game_versions,
+            loaders,
+            release_type,
+            downloads,
+            size,
+            url: Some(url),
+            dependencies,
+            hashes,
+        };
+
+        updates.push(ModUpdate {
+            old_filename: filename,
+            new_file,
+            new_version: latest_version_number,
+        });
+    }
+    Ok(updates)
 }
 
 #[cfg(test)]

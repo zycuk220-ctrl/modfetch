@@ -15,7 +15,7 @@ use eframe::egui::{
 
 use crate::api::{
     self, ContentType, Dependency, DependencyType, Downloaded, FileHash, Loader, ModFile,
-    ModSummary, ReleaseType, SearchPage, SearchQuery, Sort, Source,
+    ModSummary, ModUpdate, ReleaseType, SearchPage, SearchQuery, Sort, Source,
 };
 use crate::config::{config_path, Config};
 use crate::theme::{self, blend, Palette};
@@ -99,6 +99,10 @@ enum WorkerMsg {
         filename: String,
         result: Result<Downloaded, String>,
     },
+    ModUpdates {
+        seq: u64,
+        result: Result<Vec<ModUpdate>, String>,
+    },
     DownloadProgress {
         id: u64,
         downloaded: u64,
@@ -143,6 +147,10 @@ pub struct App {
     pending_delete_all_installed: bool,
     pending_delete_mask: Option<Vec<String>>,
     installed_delete_mask: String,
+    mod_updates: Vec<ModUpdate>,
+    checking_updates: bool,
+    update_seq: u64,
+    pending_old_files: HashMap<String, String>,
     profiles_open: bool,
     settings_draft: SettingsDraft,
     settings_error: Option<String>,
@@ -212,6 +220,10 @@ impl App {
             pending_delete_all_installed: false,
             pending_delete_mask: None,
             installed_delete_mask: String::new(),
+            mod_updates: Vec::new(),
+            checking_updates: false,
+            update_seq: 0,
+            pending_old_files: HashMap::new(),
             profiles_open: false,
             settings_error: None,
             key_visible: false,
@@ -606,6 +618,11 @@ impl App {
                             if let Some(modal) = self.files_modal.as_mut() {
                                 modal.downloaded.insert(filename.clone());
                             }
+                            if let Some(old) = self.pending_old_files.remove(&filename) {
+                                let dir =
+                                    download.path.parent().unwrap_or(std::path::Path::new("."));
+                                let _ = api::delete_installed_file(dir, &old);
+                            }
                             let dir = download
                                 .path
                                 .parent()
@@ -615,6 +632,23 @@ impl App {
                         }
                         Err(err) => {
                             self.toast(ToastKind::Error, format!("{filename}: {err}"));
+                        }
+                    }
+                }
+                WorkerMsg::ModUpdates { seq, result } => {
+                    if seq != self.update_seq {
+                        continue;
+                    }
+                    self.checking_updates = false;
+                    match result {
+                        Ok(updates) => {
+                            self.mod_updates = updates;
+                            if self.mod_updates.is_empty() {
+                                self.toast(ToastKind::Success, "Обновлений не найдено");
+                            }
+                        }
+                        Err(err) => {
+                            self.toast(ToastKind::Error, err);
                         }
                     }
                 }
@@ -2285,7 +2319,72 @@ impl App {
                         }
                     }
                 });
+                if !self.mod_updates.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("Найдено обновлений: {}", self.mod_updates.len()))
+                            .size(13.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    if primary_button(ui, &p, "Обновить все").clicked() {
+                        for upd in self.mod_updates.clone() {
+                            let filename = upd.new_file.filename.clone();
+                            let url = upd.new_file.url.clone().unwrap_or_default();
+                            if url.is_empty() {
+                                continue;
+                            }
+                            self.pending_old_files
+                                .insert(filename.clone(), upd.old_filename.clone());
+                            self.start_download(
+                                ctx,
+                                filename,
+                                url,
+                                upd.new_file.hashes.clone(),
+                                upd.new_file.dependencies.clone(),
+                                upd.new_file
+                                    .game_versions
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                upd.new_file
+                                    .loaders
+                                    .first()
+                                    .cloned()
+                                    .map(|s| match s.as_str() {
+                                        "fabric" => Loader::Fabric,
+                                        "forge" => Loader::Forge,
+                                        "neoforge" => Loader::NeoForge,
+                                        "quilt" => Loader::Quilt,
+                                        _ => Loader::Any,
+                                    })
+                                    .unwrap_or(Loader::Any),
+                            );
+                        }
+                        self.mod_updates.clear();
+                    }
+                }
+
                 ui.horizontal(|ui| {
+                    if ghost_button(ui, &p, "Проверить обновления").clicked()
+                        && !self.checking_updates
+                    {
+                        self.checking_updates = true;
+                        self.mod_updates.clear();
+                        self.update_seq += 1;
+                        let seq = self.update_seq;
+                        let dir = dir.clone();
+                        let tx = self.tx.clone();
+                        let ctx = ctx.clone();
+                        thread::spawn(move || {
+                            let result = api::modrinth::check_updates_for_dir(&dir);
+                            let _ = tx.send(WorkerMsg::ModUpdates { seq, result });
+                            ctx.request_repaint();
+                        });
+                    }
+                    if self.checking_updates {
+                        ui.add(Spinner::new().size(14.0).color(p.muted));
+                    }
                     if !mods.is_empty()
                         && ghost_button(ui, &p, crate::lang::tr(&self.config, "delete_all"))
                             .clicked()
