@@ -312,6 +312,24 @@ pub fn check_updates_for_dir(dir: &std::path::Path) -> Result<Vec<ModUpdate>, St
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let current_game_versions: Vec<String> = json
+            .get("game_versions")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current_loaders: Vec<String> = json
+            .get("loaders")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
 
         // Получить список версий проекта (новейшие первыми).
         let versions_url = format!("{}/project/{}/version", BASE, project_id);
@@ -323,11 +341,47 @@ pub fn check_updates_for_dir(dir: &std::path::Path) -> Result<Vec<ModUpdate>, St
             Some(a) if !a.is_empty() => a,
             _ => continue,
         };
-        let latest = &arr[0];
-        let latest_id = latest.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        if latest_id == current_version_id || latest_id.is_empty() {
-            continue;
+
+        // Ищем самую новую версию, совместимую по версии Minecraft и загрузчику.
+        let mut latest_opt: Option<&serde_json::Value> = None;
+        for v in arr {
+            let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("");
+            if id.is_empty() || id == current_version_id {
+                continue;
+            }
+            let gv: Vec<String> = v
+                .get("game_versions")
+                .and_then(|x| x.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ld: Vec<String> = v
+                .get("loaders")
+                .and_then(|x| x.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let gv_ok = current_game_versions.is_empty()
+                || gv.is_empty()
+                || gv.iter().any(|g| current_game_versions.contains(g));
+            let ld_ok = current_loaders.is_empty()
+                || ld.is_empty()
+                || ld.iter().any(|l| current_loaders.contains(l));
+            if gv_ok && ld_ok {
+                latest_opt = Some(v);
+                break;
+            }
         }
+        let latest = match latest_opt {
+            Some(v) => v,
+            None => continue,
+        };
         let latest_version_number = latest
             .get("version_number")
             .and_then(|v| v.as_str())
