@@ -121,7 +121,10 @@ pub struct App {
     query_text: String,
     results: Vec<ModSummary>,
     show_favorites_only: bool,
+    category_filter: String,
     total: usize,
+    search_cache: HashMap<String, SearchPage>,
+    last_search_key: String,
     has_searched: bool,
     loading_search: bool,
     loading_more: bool,
@@ -189,7 +192,10 @@ impl App {
             query_text: String::new(),
             results: Vec::new(),
             show_favorites_only: false,
+            category_filter: String::new(),
             total: 0,
+            search_cache: HashMap::new(),
+            last_search_key: String::new(),
             has_searched: false,
             loading_search: false,
             loading_more: false,
@@ -305,6 +311,23 @@ impl App {
             limit: PAGE_SIZE,
             content_type: self.config.content_type,
         };
+        let cache_key = format!(
+            "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}",
+            source,
+            query.text,
+            query.game_version,
+            query.loader,
+            query.sort,
+            query.content_type,
+            query.limit
+        );
+        self.last_search_key = cache_key.clone();
+        if let Some(page) = self.search_cache.get(&cache_key).cloned() {
+            self.results = page.items;
+            self.total = page.total;
+            self.loading_search = false;
+            return;
+        }
         let tx = self.tx.clone();
         let ctx = ctx.clone();
         thread::spawn(move || {
@@ -545,8 +568,9 @@ impl App {
                         match result {
                             Ok(page) => {
                                 self.total = page.total;
-                                self.results = page.items;
+                                self.results = page.items.clone();
                                 self.search_error = None;
+                                self.search_cache.insert(self.last_search_key.clone(), page);
                             }
                             Err(err) => {
                                 self.results.clear();
@@ -961,6 +985,32 @@ impl App {
                 start_search = true;
             }
 
+            // Фильтр по категории/тегу (клиентский, по результатам).
+            let mut cats: Vec<String> = self
+                .results
+                .iter()
+                .flat_map(|m| m.categories.clone())
+                .collect();
+            cats.sort();
+            cats.dedup();
+            if !cats.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new("Категория").size(12.5).color(p.muted));
+                ComboBox::from_id_salt("category_combo")
+                    .width(140.0)
+                    .selected_text(if self.category_filter.is_empty() {
+                        "Все".to_string()
+                    } else {
+                        self.category_filter.clone()
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.category_filter, String::new(), "Все");
+                        for c in &cats {
+                            ui.selectable_value(&mut self.category_filter, c.clone(), c.clone());
+                        }
+                    });
+            }
+
             let has_filters = !self.query_text.trim().is_empty()
                 || !self.config.game_version.trim().is_empty()
                 || self.config.loader != Loader::Any
@@ -1151,17 +1201,23 @@ impl App {
 
         // Фильтр избранных.
         let show_fav = self.show_favorites_only;
-        let display_results: Vec<&ModSummary> = if show_fav {
-            self.results
-                .iter()
-                .filter(|m| {
+        let cat_filter = self.category_filter.clone();
+        let display_results: Vec<&ModSummary> = self
+            .results
+            .iter()
+            .filter(|m| {
+                if show_fav {
                     let key = format!("{}:{}", m.source.label(), m.id);
-                    self.config.favorites.contains(&key)
-                })
-                .collect()
-        } else {
-            self.results.iter().collect()
-        };
+                    if !self.config.favorites.contains(&key) {
+                        return false;
+                    }
+                }
+                if !cat_filter.is_empty() && !m.categories.iter().any(|c| c == &cat_filter) {
+                    return false;
+                }
+                true
+            })
+            .collect();
 
         let display_len = display_results.len();
         ScrollArea::vertical()
@@ -2049,6 +2105,34 @@ impl App {
                         ui.add_space(4.0);
                     }
                 }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ghost_button(ui, &p, "Экспорт избранного").clicked() {
+                        let dir = self.config.resolved_download_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        let path = dir.join("modfetch_favorites.json");
+                        if let Ok(json) = serde_json::to_string_pretty(&self.config.favorites) {
+                            if std::fs::write(&path, json).is_ok() {
+                                self.toast(ToastKind::Success, "Экспортировано");
+                            }
+                        }
+                    }
+                    if ghost_button(ui, &p, "Импорт избранного").clicked() {
+                        let dir = self.config.resolved_download_dir();
+                        let path = dir.join("modfetch_favorites.json");
+                        if let Ok(text) = std::fs::read_to_string(&path) {
+                            if let Ok(list) = serde_json::from_str::<Vec<String>>(&text) {
+                                for f in list {
+                                    if !self.config.favorites.contains(&f) {
+                                        self.config.favorites.push(f);
+                                    }
+                                }
+                                self.persist();
+                                self.toast(ToastKind::Success, "Импортировано");
+                            }
+                        }
+                    }
+                });
             });
 
         if response.backdrop_response.clicked() {
