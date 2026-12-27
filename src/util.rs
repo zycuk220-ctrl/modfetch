@@ -154,50 +154,6 @@ pub fn open_url(url: &str) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts() {
-        assert_eq!(human_count(0), "0");
-        assert_eq!(human_count(999), "999");
-        assert_eq!(human_count(1_000), "1 тыс.");
-        assert_eq!(human_count(1_250), "1,3 тыс.");
-        assert_eq!(human_count(269_823_137), "269,8 млн");
-        assert_eq!(human_count(2_500_000_000), "2,5 млрд");
-    }
-
-    #[test]
-    fn sizes() {
-        assert_eq!(human_size(512), "512 Б");
-        assert_eq!(human_size(2048), "2 КБ");
-        assert_eq!(human_size(2_228_088), "2,1 МБ");
-    }
-
-    #[test]
-    fn shortens_text() {
-        assert_eq!(shorten("hello   world", 20), "hello world");
-        let s = shorten(
-            "A very long description that should be shortened nicely",
-            24,
-        );
-        assert!(s.ends_with('…'));
-        assert!(s.chars().count() <= 25);
-    }
-
-    #[test]
-    fn one_line_collapses_whitespace() {
-        assert_eq!(one_line("a\n b\t c"), "a b c");
-    }
-
-    #[test]
-    fn tilde_expansion() {
-        assert_eq!(expand_tilde("~/mods"), home_dir().join("mods"));
-        assert_eq!(expand_tilde("/tmp/mods"), PathBuf::from("/tmp/mods"));
-    }
-}
-
 /// Определить, предпочитает ли система тёмную тему.
 pub fn system_prefers_dark() -> bool {
     #[cfg(target_os = "windows")]
@@ -259,5 +215,49 @@ pub fn system_prefers_dark() -> bool {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts() {
+        assert_eq!(human_count(0), "0");
+        assert_eq!(human_count(999), "999");
+        assert_eq!(human_count(1_000), "1 тыс.");
+        assert_eq!(human_count(1_250), "1,3 тыс.");
+        assert_eq!(human_count(269_823_137), "269,8 млн");
+        assert_eq!(human_count(2_500_000_000), "2,5 млрд");
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(human_size(512), "512 Б");
+        assert_eq!(human_size(2048), "2 КБ");
+        assert_eq!(human_size(2_228_088), "2,1 МБ");
+    }
+
+    #[test]
+    fn shortens_text() {
+        assert_eq!(shorten("hello   world", 20), "hello world");
+        let s = shorten(
+            "A very long description that should be shortened nicely",
+            24,
+        );
+        assert!(s.ends_with('…'));
+        assert!(s.chars().count() <= 25);
+    }
+
+    #[test]
+    fn one_line_collapses_whitespace() {
+        assert_eq!(one_line("a\n b\t c"), "a b c");
+    }
+
+    #[test]
+    fn tilde_expansion() {
+        assert_eq!(expand_tilde("~/mods"), home_dir().join("mods"));
+        assert_eq!(expand_tilde("/tmp/mods"), PathBuf::from("/tmp/mods"));
     }
 }

@@ -1212,10 +1212,7 @@ impl App {
                         return false;
                     }
                 }
-                if !cat_filter.is_empty() && !m.categories.iter().any(|c| c == &cat_filter) {
-                    return false;
-                }
-                true
+                !(!cat_filter.is_empty() && !m.categories.iter().any(|c| c == &cat_filter))
             })
             .collect();
 
