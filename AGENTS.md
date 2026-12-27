@@ -19,11 +19,12 @@ cargo test --all-features --locked
 
 ## Architecture notes
 
-- `src/app.rs` (~1900 lines) holds UI + background tasks. Background work goes over one `mpsc` channel as `WorkerMsg::{Search,Files,Download}`, each carrying a `seq`; `poll_workers()` discards stale results by seq. Guard seq when touching rapid-action code paths.
+- `src/app.rs` (~3200 lines) holds UI + background tasks. Background work goes over one `mpsc` channel as `WorkerMsg::{Search,Files,Download,ModUpdates}`, each carrying a `seq`; `poll_workers()` discards stale results by seq. Guard seq when touching rapid-action code paths.
 - `files_modal_ui()` uses a take()/`Some(modal)` pattern: modal is removed from state during rendering and re-inserted after. Don't hold borrows across that.
-- Config (`src/config.rs`) is JSON at the platform path and uses `#[serde(default)]`. Fields include per-content-type download dirs (`resolved_download_dir_for`), `profiles`, `favorites`, `search_history`, `language`. Save via `save_to()` (writes `.tmp` then rename; includes a Windows rename fallback). Never write the file directly.
+- Config (`src/config.rs`) is JSON at the platform path and uses `#[serde(default)]`. Fields include per-content-type download dirs (`resolved_download_dir_for`), `profiles`, `favorites`, `search_history`, `language`. Default download dir is `~/Downloads` (XDG_DOWNLOAD_DIR on Linux). Save via `save_to()` (writes `.tmp` then rename; includes a Windows rename fallback). Never write the file directly.
 - HTTP (`src/api/mod.rs`): ureq blocking, 10s connect / 30s read. `download_file` writes `.part`, verifies hash, renames. Default cap `MAX_DOWNLOAD_BYTES` = 512MB; pass `u64::MAX` when `allow_large_files`.
 - CurseForge loader filter is only sent together with `gameVersion` (API requirement). Modrinth facets must be a JSON array string; `sanitize_facet_value` strips dangerous chars. `sanitize_filename` empty result means invalid filename.
+- Mod update check (`api/modrinth.rs::check_updates_for_dir`) works only for Modrinth (by SHA-1); CurseForge is not supported. Replaced files are deleted after successful download via `pending_old_files`.
 
 ## Gotchas
 
