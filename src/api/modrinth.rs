@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use super::{
     build_url, encode_component, http_json, str_field, string_array, Dependency, DependencyType,
-    FileHash, HashAlgo, HttpError, Loader, ModFile, ModSummary, ReleaseType, SearchPage, SearchQuery,
-    Source,
+    FileHash, HashAlgo, HttpError, Loader, ModFile, ModSummary, ReleaseType, SearchPage,
+    SearchQuery, Source,
 };
 
 const BASE: &str = "https://api.modrinth.com/v2";
@@ -34,7 +34,10 @@ fn sanitize_facet_value(input: &str) -> String {
 
 pub fn search(query: &SearchQuery) -> Result<SearchPage, String> {
     let version = sanitize_facet_value(&query.game_version);
-    let mut facets = vec![format!(r#"["project_type:{}"]"#, query.content_type.modrinth())];
+    let mut facets = vec![format!(
+        r#"["project_type:{}"]"#,
+        query.content_type.modrinth()
+    )];
     if !version.is_empty() {
         facets.push(format!(r#"["versions:{version}"]"#));
     }
@@ -219,7 +222,11 @@ fn parse_dependencies(value: Option<&Value>) -> Vec<Dependency> {
                     }
                     let version_id = {
                         let v = str_field(dep, "version_id");
-                        if v.is_empty() { None } else { Some(v) }
+                        if v.is_empty() {
+                            None
+                        } else {
+                            Some(v)
+                        }
                     };
                     let dependency_type = match str_field(dep, "dependency_type").as_str() {
                         "required" => DependencyType::Required,

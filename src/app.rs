@@ -14,8 +14,8 @@ use eframe::egui::{
 };
 
 use crate::api::{
-    self, ContentType, Dependency, DependencyType, Downloaded, FileHash, Loader, ModFile, ModSummary,
-    ReleaseType, SearchPage, SearchQuery, Sort, Source,
+    self, ContentType, Dependency, DependencyType, Downloaded, FileHash, Loader, ModFile,
+    ModSummary, ReleaseType, SearchPage, SearchQuery, Sort, Source,
 };
 use crate::config::{config_path, Config};
 use crate::theme::{self, blend, Palette};
@@ -42,7 +42,14 @@ struct ActiveDownload {
 }
 
 /// Параметры отложенной загрузки большого файла.
-type PendingLargeDownload = (String, String, Vec<FileHash>, Vec<Dependency>, String, Loader);
+type PendingLargeDownload = (
+    String,
+    String,
+    Vec<FileHash>,
+    Vec<Dependency>,
+    String,
+    Loader,
+);
 
 struct FilesModal {
     source: Source,
@@ -396,7 +403,9 @@ impl App {
             self.toast(ToastKind::Error, format!("{filename} уже скачивается"));
             return;
         }
-        let dir = self.config.resolved_download_dir_for(self.config.content_type);
+        let dir = self
+            .config
+            .resolved_download_dir_for(self.config.content_type);
         self.download_seq += 1;
         let id = self.download_seq;
         self.active_downloads.insert(
@@ -434,7 +443,8 @@ impl App {
             } else {
                 api::MAX_DOWNLOAD_BYTES
             };
-            let result = api::download_file(&url, &dir, &filename, &hashes, max_bytes, Some(progress_tx));
+            let result =
+                api::download_file(&url, &dir, &filename, &hashes, max_bytes, Some(progress_tx));
             let _ = tx.send(WorkerMsg::Download {
                 id,
                 filename: filename.clone(),
@@ -444,15 +454,23 @@ impl App {
         });
 
         // Скачивание зависимостей (в отдельном потоке).
-        let required_deps: Vec<Dependency> =
-            deps.into_iter().filter(|d| d.dependency_type == DependencyType::Required).collect();
+        let required_deps: Vec<Dependency> = deps
+            .into_iter()
+            .filter(|d| d.dependency_type == DependencyType::Required)
+            .collect();
         if !required_deps.is_empty() {
             let ctx = ctx.clone();
             let dir = dir_clone;
             thread::spawn(move || {
                 for dep in required_deps {
                     // Получаем файлы зависимости.
-                    let files = match api::fetch_files(source, &dep.project_id, &game_version, loader, &key) {
+                    let files = match api::fetch_files(
+                        source,
+                        &dep.project_id,
+                        &game_version,
+                        loader,
+                        &key,
+                    ) {
                         Ok(f) => f,
                         Err(_) => continue,
                     };
@@ -466,8 +484,19 @@ impl App {
                     }
                     // Скачиваем.
                     if let Some(url) = &file.url {
-                        let max_bytes = if allow_large { u64::MAX } else { api::MAX_DOWNLOAD_BYTES };
-                        let _ = api::download_file(url, &dir, &file.filename, &file.hashes, max_bytes, None);
+                        let max_bytes = if allow_large {
+                            u64::MAX
+                        } else {
+                            api::MAX_DOWNLOAD_BYTES
+                        };
+                        let _ = api::download_file(
+                            url,
+                            &dir,
+                            &file.filename,
+                            &file.hashes,
+                            max_bytes,
+                            None,
+                        );
                     }
                 }
                 ctx.request_repaint();
@@ -551,7 +580,11 @@ impl App {
                         }
                     }
                 }
-                WorkerMsg::DownloadProgress { id, downloaded, total } => {
+                WorkerMsg::DownloadProgress {
+                    id,
+                    downloaded,
+                    total,
+                } => {
                     if let Some(dl) = self.active_downloads.get_mut(&id) {
                         dl.downloaded = downloaded;
                         dl.total = total;
@@ -559,7 +592,14 @@ impl App {
                 }
                 WorkerMsg::UpdateAvailable(version) => {
                     self.latest_version = Some(version.clone());
-                    self.toast(ToastKind::Success, format!("{}: {}", crate::lang::tr(&self.config, "new_version_available"), version));
+                    self.toast(
+                        ToastKind::Success,
+                        format!(
+                            "{}: {}",
+                            crate::lang::tr(&self.config, "new_version_available"),
+                            version
+                        ),
+                    );
                 }
             }
         }
@@ -588,16 +628,26 @@ impl App {
     fn apply_settings(&mut self, ctx: &Context) {
         let dir = self.settings_draft.download_dir.trim().to_string();
         if dir.is_empty() {
-            self.settings_error = Some(crate::lang::tr(&self.config, "specify_download_folder").to_string());
+            self.settings_error =
+                Some(crate::lang::tr(&self.config, "specify_download_folder").to_string());
             return;
         }
         let key = self.settings_draft.curseforge_api_key.trim().to_string();
         let key_changed = key != self.config.curseforge_api_key;
 
         self.config.download_dir = dir;
-        self.config.download_dir_resourcepacks = self.settings_draft.download_dir_resourcepacks.trim().to_string();
-        self.config.download_dir_shaders = self.settings_draft.download_dir_shaders.trim().to_string();
-        self.config.download_dir_datapacks = self.settings_draft.download_dir_datapacks.trim().to_string();
+        self.config.download_dir_resourcepacks = self
+            .settings_draft
+            .download_dir_resourcepacks
+            .trim()
+            .to_string();
+        self.config.download_dir_shaders =
+            self.settings_draft.download_dir_shaders.trim().to_string();
+        self.config.download_dir_datapacks = self
+            .settings_draft
+            .download_dir_datapacks
+            .trim()
+            .to_string();
         self.config.curseforge_api_key = key;
         self.config.allow_large_files = self.settings_draft.allow_large_files;
         let lang_changed = self.settings_draft.language != self.config.language;
@@ -613,9 +663,15 @@ impl App {
             self.applied_dark = Some(self.config.dark);
         }
         if lang_changed {
-            self.toast(ToastKind::Success, "Language changed. Some elements may require restart.");
+            self.toast(
+                ToastKind::Success,
+                "Language changed. Some elements may require restart.",
+            );
         } else {
-            self.toast(ToastKind::Success, crate::lang::tr(&self.config, "settings_saved"));
+            self.toast(
+                ToastKind::Success,
+                crate::lang::tr(&self.config, "settings_saved"),
+            );
         }
 
         // Если ключ изменился, а выбран CurseForge — сразу обновляем выдачу
@@ -670,7 +726,11 @@ impl App {
                         start_search = true;
                     }
                 }
-                ui.label(RichText::new(crate::lang::tr(&self.config, "source")).size(12.0).color(p.faint));
+                ui.label(
+                    RichText::new(crate::lang::tr(&self.config, "source"))
+                        .size(12.0)
+                        .color(p.faint),
+                );
 
                 ui.add_space(12.0);
 
@@ -680,15 +740,33 @@ impl App {
                     .width(130.0)
                     .selected_text(match ct {
                         ContentType::Mod => crate::lang::tr(&self.config, "ct_mod"),
-                        ContentType::ResourcePack => crate::lang::tr(&self.config, "ct_resourcepack"),
+                        ContentType::ResourcePack => {
+                            crate::lang::tr(&self.config, "ct_resourcepack")
+                        }
                         ContentType::Shader => crate::lang::tr(&self.config, "ct_shader"),
                         ContentType::DataPack => crate::lang::tr(&self.config, "ct_datapack"),
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut ct, ContentType::Mod, crate::lang::tr(&self.config, "ct_mod"));
-                        ui.selectable_value(&mut ct, ContentType::ResourcePack, crate::lang::tr(&self.config, "ct_resourcepack"));
-                        ui.selectable_value(&mut ct, ContentType::Shader, crate::lang::tr(&self.config, "ct_shader"));
-                        ui.selectable_value(&mut ct, ContentType::DataPack, crate::lang::tr(&self.config, "ct_datapack"));
+                        ui.selectable_value(
+                            &mut ct,
+                            ContentType::Mod,
+                            crate::lang::tr(&self.config, "ct_mod"),
+                        );
+                        ui.selectable_value(
+                            &mut ct,
+                            ContentType::ResourcePack,
+                            crate::lang::tr(&self.config, "ct_resourcepack"),
+                        );
+                        ui.selectable_value(
+                            &mut ct,
+                            ContentType::Shader,
+                            crate::lang::tr(&self.config, "ct_shader"),
+                        );
+                        ui.selectable_value(
+                            &mut ct,
+                            ContentType::DataPack,
+                            crate::lang::tr(&self.config, "ct_datapack"),
+                        );
                     });
                 if ct != self.config.content_type {
                     self.config.content_type = ct;
@@ -698,7 +776,11 @@ impl App {
                     save = true;
                     start_search = true;
                 }
-                ui.label(RichText::new(crate::lang::tr(&self.config, "type")).size(12.0).color(p.faint));
+                ui.label(
+                    RichText::new(crate::lang::tr(&self.config, "type"))
+                        .size(12.0)
+                        .color(p.faint),
+                );
             });
         });
 
@@ -719,7 +801,14 @@ impl App {
             {
                 start_search = true;
             }
-            if primary_button_sized(ui, &p, crate::lang::tr(&self.config, "search"), Vec2::new(100.0, 38.0)).clicked() {
+            if primary_button_sized(
+                ui,
+                &p,
+                crate::lang::tr(&self.config, "search"),
+                Vec2::new(100.0, 38.0),
+            )
+            .clicked()
+            {
                 start_search = true;
             }
         });
@@ -727,7 +816,11 @@ impl App {
         // История поиска
         if !self.config.search_history.is_empty() {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::lang::tr(&self.config, "history")).size(11.5).color(p.faint));
+                ui.label(
+                    RichText::new(crate::lang::tr(&self.config, "history"))
+                        .size(11.5)
+                        .color(p.faint),
+                );
                 for q in self.config.search_history.iter().take(5) {
                     if ghost_button(ui, &p, q).clicked() {
                         self.query_text = q.clone();
@@ -742,7 +835,11 @@ impl App {
 
         // Фильтры
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(crate::lang::tr(&self.config, "version")).size(12.5).color(p.muted));
+            ui.label(
+                RichText::new(crate::lang::tr(&self.config, "version"))
+                    .size(12.5)
+                    .color(p.muted),
+            );
             let any_hint = crate::lang::tr(&self.config, "any").to_string();
             let version_resp = ui.add_sized(
                 [104.0, 30.0],
@@ -761,7 +858,11 @@ impl App {
 
             if self.config.content_type.has_loaders() {
                 ui.add_space(6.0);
-                ui.label(RichText::new(crate::lang::tr(&self.config, "loader")).size(12.5).color(p.muted));
+                ui.label(
+                    RichText::new(crate::lang::tr(&self.config, "loader"))
+                        .size(12.5)
+                        .color(p.muted),
+                );
                 let mut loader = self.config.loader;
                 let loader_combo = ComboBox::from_id_salt("loader_combo")
                     .width(112.0)
@@ -773,15 +874,35 @@ impl App {
                         Loader::Quilt => crate::lang::tr(&self.config, "loader_quilt"),
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut loader, Loader::Any, crate::lang::tr(&self.config, "loader_any"));
-                        ui.selectable_value(&mut loader, Loader::Fabric, crate::lang::tr(&self.config, "loader_fabric"));
-                        ui.selectable_value(&mut loader, Loader::Forge, crate::lang::tr(&self.config, "loader_forge"));
-                        ui.selectable_value(&mut loader, Loader::NeoForge, crate::lang::tr(&self.config, "loader_neoforge"));
-                        ui.selectable_value(&mut loader, Loader::Quilt, crate::lang::tr(&self.config, "loader_quilt"));
+                        ui.selectable_value(
+                            &mut loader,
+                            Loader::Any,
+                            crate::lang::tr(&self.config, "loader_any"),
+                        );
+                        ui.selectable_value(
+                            &mut loader,
+                            Loader::Fabric,
+                            crate::lang::tr(&self.config, "loader_fabric"),
+                        );
+                        ui.selectable_value(
+                            &mut loader,
+                            Loader::Forge,
+                            crate::lang::tr(&self.config, "loader_forge"),
+                        );
+                        ui.selectable_value(
+                            &mut loader,
+                            Loader::NeoForge,
+                            crate::lang::tr(&self.config, "loader_neoforge"),
+                        );
+                        ui.selectable_value(
+                            &mut loader,
+                            Loader::Quilt,
+                            crate::lang::tr(&self.config, "loader_quilt"),
+                        );
                     });
-                loader_combo.response.on_hover_text(
-                    crate::lang::tr(&self.config, "loader_hint"),
-                );
+                loader_combo
+                    .response
+                    .on_hover_text(crate::lang::tr(&self.config, "loader_hint"));
                 if loader != self.config.loader {
                     self.config.loader = loader;
                     save = true;
@@ -790,7 +911,11 @@ impl App {
             }
 
             ui.add_space(6.0);
-            ui.label(RichText::new(crate::lang::tr(&self.config, "sort")).size(12.5).color(p.muted));
+            ui.label(
+                RichText::new(crate::lang::tr(&self.config, "sort"))
+                    .size(12.5)
+                    .color(p.muted),
+            );
             let mut sort = self.config.sort;
             ComboBox::from_id_salt("sort_combo")
                 .width(196.0)
@@ -800,9 +925,21 @@ impl App {
                     Sort::Updated => crate::lang::tr(&self.config, "sort_updated"),
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut sort, Sort::Relevance, crate::lang::tr(&self.config, "sort_relevance"));
-                    ui.selectable_value(&mut sort, Sort::Downloads, crate::lang::tr(&self.config, "sort_downloads"));
-                    ui.selectable_value(&mut sort, Sort::Updated, crate::lang::tr(&self.config, "sort_updated"));
+                    ui.selectable_value(
+                        &mut sort,
+                        Sort::Relevance,
+                        crate::lang::tr(&self.config, "sort_relevance"),
+                    );
+                    ui.selectable_value(
+                        &mut sort,
+                        Sort::Downloads,
+                        crate::lang::tr(&self.config, "sort_downloads"),
+                    );
+                    ui.selectable_value(
+                        &mut sort,
+                        Sort::Updated,
+                        crate::lang::tr(&self.config, "sort_updated"),
+                    );
                 });
             if sort != self.config.sort {
                 self.config.sort = sort;
@@ -828,7 +965,17 @@ impl App {
             // Фильтр избранных.
             ui.add_space(6.0);
             let show_fav = self.show_favorites_only;
-            if ghost_button(ui, &p, if show_fav { "★ Избранное" } else { "☆ Избранное" }).clicked() {
+            if ghost_button(
+                ui,
+                &p,
+                if show_fav {
+                    "★ Избранное"
+                } else {
+                    "☆ Избранное"
+                },
+            )
+            .clicked()
+            {
                 self.show_favorites_only = !self.show_favorites_only;
             }
         });
@@ -859,7 +1006,11 @@ impl App {
                 ui.add_space((ui.available_height() * 0.22).max(24.0));
                 ui.add(Spinner::new().size(30.0).color(p.muted));
                 ui.add_space(10.0);
-                ui.label(RichText::new(crate::lang::tr(&self.config, "searching")).size(14.0).color(p.muted));
+                ui.label(
+                    RichText::new(crate::lang::tr(&self.config, "searching"))
+                        .size(14.0)
+                        .color(p.muted),
+                );
             });
             return;
         }
@@ -890,23 +1041,33 @@ impl App {
                 );
                 ui.add_space(14.0);
                 let labels: &[&str] = if key_missing {
-                    &[crate::lang::tr(&self.config, "open_settings"), crate::lang::tr(&self.config, "retry")]
+                    &[
+                        crate::lang::tr(&self.config, "open_settings"),
+                        crate::lang::tr(&self.config, "retry"),
+                    ]
                 } else {
-                    &[crate::lang::tr(&self.config, "retry"), crate::lang::tr(&self.config, "settings")]
+                    &[
+                        crate::lang::tr(&self.config, "retry"),
+                        crate::lang::tr(&self.config, "settings"),
+                    ]
                 };
                 centered_row(ui, row_width(ui, labels), |ui| {
                     if key_missing {
-                        if primary_button(ui, &p, crate::lang::tr(&self.config, "open_settings")).clicked() {
+                        if primary_button(ui, &p, crate::lang::tr(&self.config, "open_settings"))
+                            .clicked()
+                        {
                             open_settings = true;
                         }
                         if ghost_button(ui, &p, crate::lang::tr(&self.config, "retry")).clicked() {
                             retry = true;
                         }
                     } else {
-                        if primary_button(ui, &p, crate::lang::tr(&self.config, "retry")).clicked() {
+                        if primary_button(ui, &p, crate::lang::tr(&self.config, "retry")).clicked()
+                        {
                             retry = true;
                         }
-                        if ghost_button(ui, &p, crate::lang::tr(&self.config, "settings")).clicked() {
+                        if ghost_button(ui, &p, crate::lang::tr(&self.config, "settings")).clicked()
+                        {
                             open_settings = true;
                         }
                     }
@@ -936,15 +1097,15 @@ impl App {
                 );
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new(
-                        crate::lang::tr(&self.config, "try_change"),
-                    )
-                    .size(13.5)
-                    .color(p.muted),
+                    RichText::new(crate::lang::tr(&self.config, "try_change"))
+                        .size(13.5)
+                        .color(p.muted),
                 );
                 if any_filter {
                     ui.add_space(14.0);
-                    if primary_button(ui, &p, crate::lang::tr(&self.config, "reset_filters")).clicked() {
+                    if primary_button(ui, &p, crate::lang::tr(&self.config, "reset_filters"))
+                        .clicked()
+                    {
                         reset = true;
                     }
                 }
@@ -960,9 +1121,13 @@ impl App {
         // Заголовок списка
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("{} {}", crate::lang::tr(&self.config, "found"), self.total))
-                    .size(12.5)
-                    .color(p.muted),
+                RichText::new(format!(
+                    "{} {}",
+                    crate::lang::tr(&self.config, "found"),
+                    self.total
+                ))
+                .size(12.5)
+                .color(p.muted),
             );
             if self.loading_search {
                 ui.add(Spinner::new().size(12.0).color(p.muted));
@@ -1010,8 +1175,14 @@ impl App {
                     ui.vertical_centered(|ui| {
                         if self.loading_more {
                             ui.add(Spinner::new().size(18.0).color(p.muted));
-                            ui.label(RichText::new(crate::lang::tr(&self.config, "loading_more")).size(12.0).color(p.muted));
-                        } else if ghost_button(ui, &p, crate::lang::tr(&self.config, "show_more")).clicked() {
+                            ui.label(
+                                RichText::new(crate::lang::tr(&self.config, "loading_more"))
+                                    .size(12.0)
+                                    .color(p.muted),
+                            );
+                        } else if ghost_button(ui, &p, crate::lang::tr(&self.config, "show_more"))
+                            .clicked()
+                        {
                             load_more = true;
                         }
                     });
@@ -1037,7 +1208,10 @@ impl App {
         }
         if let Some(url) = open_page {
             if !util::open_url(&url) {
-                self.toast(ToastKind::Error, crate::lang::tr(&self.config, "failed_open_browser").to_string());
+                self.toast(
+                    ToastKind::Error,
+                    crate::lang::tr(&self.config, "failed_open_browser").to_string(),
+                );
             }
         }
         if let Some(item) = toggle_favorite {
@@ -1110,9 +1284,13 @@ impl App {
                             );
                             if !modal.author.is_empty() {
                                 ui.label(
-                                    RichText::new(format!("{} {}", crate::lang::tr_code(&lang, "author"), modal.author))
-                                        .size(12.0)
-                                        .color(p.muted),
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        crate::lang::tr_code(&lang, "author"),
+                                        modal.author
+                                    ))
+                                    .size(12.0)
+                                    .color(p.muted),
                                 );
                             }
                             if !modal.description.is_empty() {
@@ -1133,7 +1311,9 @@ impl App {
                         Layout::top_down(Align::RIGHT),
                         |ui| {
                             ui.set_width(btn_w);
-                            if ghost_button(ui, &p, crate::lang::tr(&self.config, "close")).clicked() {
+                            if ghost_button(ui, &p, crate::lang::tr(&self.config, "close"))
+                                .clicked()
+                            {
                                 close = true;
                             }
                         },
@@ -1149,23 +1329,33 @@ impl App {
                         parts.push(crate::lang::tr(&self.config, "all_versions").to_string());
                     } else {
                         if !modal.restrict_version.is_empty() {
-                            parts.push(format!("{} {}", crate::lang::tr_code(&lang, "version_label"), modal.restrict_version));
+                            parts.push(format!(
+                                "{} {}",
+                                crate::lang::tr_code(&lang, "version_label"),
+                                modal.restrict_version
+                            ));
                         }
                         if modal.restrict_loader != Loader::Any {
                             parts.push(modal.restrict_loader.label().to_string());
                         }
                     }
                     ui.label(
-                        RichText::new(format!("{} {}", crate::lang::tr_code(&lang, "filter"), parts.join(" · ")))
-                            .size(12.5)
-                            .color(p.muted),
+                        RichText::new(format!(
+                            "{} {}",
+                            crate::lang::tr_code(&lang, "filter"),
+                            parts.join(" · ")
+                        ))
+                        .size(12.5)
+                        .color(p.muted),
                     );
                     if has_filter {
                         let mut show_all = modal.show_all;
                         if ui
                             .checkbox(
                                 &mut show_all,
-                                RichText::new(crate::lang::tr(&self.config, "show_all_versions")).size(12.5).color(p.muted),
+                                RichText::new(crate::lang::tr(&self.config, "show_all_versions"))
+                                    .size(12.5)
+                                    .color(p.muted),
                             )
                             .changed()
                         {
@@ -1184,7 +1374,11 @@ impl App {
                             ui.add_space(60.0);
                             ui.add(Spinner::new().size(26.0).color(p.muted));
                             ui.add_space(8.0);
-                            ui.label(RichText::new(crate::lang::tr(&self.config, "loading_files")).size(13.0).color(p.muted));
+                            ui.label(
+                                RichText::new(crate::lang::tr(&self.config, "loading_files"))
+                                    .size(13.0)
+                                    .color(p.muted),
+                            );
                             ui.add_space(60.0);
                         });
                     }
@@ -1213,19 +1407,43 @@ impl App {
                             );
                             ui.add_space(12.0);
                             let labels: &[&str] = if key_missing {
-                                &[crate::lang::tr(&self.config, "open_settings"), crate::lang::tr(&self.config, "open_mod_page")]
+                                &[
+                                    crate::lang::tr(&self.config, "open_settings"),
+                                    crate::lang::tr(&self.config, "open_mod_page"),
+                                ]
                             } else {
-                                &[crate::lang::tr(&self.config, "retry"), crate::lang::tr(&self.config, "open_mod_page")]
+                                &[
+                                    crate::lang::tr(&self.config, "retry"),
+                                    crate::lang::tr(&self.config, "open_mod_page"),
+                                ]
                             };
                             centered_row(ui, row_width(ui, labels), |ui| {
                                 if key_missing {
-                                    if primary_button(ui, &p, crate::lang::tr(&self.config, "open_settings")).clicked() {
+                                    if primary_button(
+                                        ui,
+                                        &p,
+                                        crate::lang::tr(&self.config, "open_settings"),
+                                    )
+                                    .clicked()
+                                    {
                                         open_settings = true;
                                     }
-                                } else if primary_button(ui, &p, crate::lang::tr(&self.config, "retry")).clicked() {
+                                } else if primary_button(
+                                    ui,
+                                    &p,
+                                    crate::lang::tr(&self.config, "retry"),
+                                )
+                                .clicked()
+                                {
                                     reload = Some(modal.show_all);
                                 }
-                                if ghost_button(ui, &p, crate::lang::tr(&self.config, "open_mod_page")).clicked() {
+                                if ghost_button(
+                                    ui,
+                                    &p,
+                                    crate::lang::tr(&self.config, "open_mod_page"),
+                                )
+                                .clicked()
+                                {
                                     open_url = Some(modal.page_url.clone());
                                 }
                             });
@@ -1243,26 +1461,38 @@ impl App {
                             );
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new(
-                                    crate::lang::tr(&self.config, "no_files_for_filter"),
-                                )
-                                .size(13.0)
-                                .color(p.muted),
+                                RichText::new(crate::lang::tr(&self.config, "no_files_for_filter"))
+                                    .size(13.0)
+                                    .color(p.muted),
                             );
                             ui.add_space(12.0);
                             let can_show_all = has_filter && !modal.show_all;
                             let labels: &[&str] = if can_show_all {
-                                &[crate::lang::tr(&self.config, "show_all_versions"), crate::lang::tr(&self.config, "open_mod_page")]
+                                &[
+                                    crate::lang::tr(&self.config, "show_all_versions"),
+                                    crate::lang::tr(&self.config, "open_mod_page"),
+                                ]
                             } else {
                                 &[crate::lang::tr(&self.config, "open_mod_page")]
                             };
                             centered_row(ui, row_width(ui, labels), |ui| {
                                 if can_show_all
-                                    && primary_button(ui, &p, crate::lang::tr(&self.config, "show_all_versions")).clicked()
+                                    && primary_button(
+                                        ui,
+                                        &p,
+                                        crate::lang::tr(&self.config, "show_all_versions"),
+                                    )
+                                    .clicked()
                                 {
                                     reload = Some(true);
                                 }
-                                if ghost_button(ui, &p, crate::lang::tr(&self.config, "open_mod_page")).clicked() {
+                                if ghost_button(
+                                    ui,
+                                    &p,
+                                    crate::lang::tr(&self.config, "open_mod_page"),
+                                )
+                                .clicked()
+                                {
                                     open_url = Some(modal.page_url.clone());
                                 }
                             });
@@ -1284,8 +1514,9 @@ impl App {
                             .auto_shrink([false, true])
                             .show(ui, |ui| {
                                 for file in files {
-                                    let is_downloading = modal.downloading.contains_key(&file.filename)
-                                        || active_names.contains(&file.filename);
+                                    let is_downloading =
+                                        modal.downloading.contains_key(&file.filename)
+                                            || active_names.contains(&file.filename);
                                     let is_downloaded = modal.downloaded.contains(&file.filename);
                                     let mut want_download = false;
                                     let mut want_open_page = false;
@@ -1321,9 +1552,12 @@ impl App {
                                                             );
                                                             if is_downloaded {
                                                                 ui.label(
-                                                                    RichText::new(crate::lang::tr(&self.config, "saved"))
-                                                                        .size(11.5)
-                                                                        .color(p.success),
+                                                                    RichText::new(crate::lang::tr(
+                                                                        &self.config,
+                                                                        "saved",
+                                                                    ))
+                                                                    .size(11.5)
+                                                                    .color(p.success),
                                                                 );
                                                             }
                                                         });
@@ -1343,14 +1577,22 @@ impl App {
                                                         ui.horizontal_wrapped(|ui| {
                                                             ui.spacing_mut().item_spacing =
                                                                 Vec2::new(6.0, 4.0);
-                                                            release_badge(ui, &p, file.release_type, &lang);
+                                                            release_badge(
+                                                                ui,
+                                                                &p,
+                                                                file.release_type,
+                                                                &lang,
+                                                            );
                                                             let max_versions = 4;
-                                                            for version in
-                                                                file.game_versions.iter().take(max_versions)
+                                                            for version in file
+                                                                .game_versions
+                                                                .iter()
+                                                                .take(max_versions)
                                                             {
                                                                 chip(ui, &p, version);
                                                             }
-                                                            if file.game_versions.len() > max_versions
+                                                            if file.game_versions.len()
+                                                                > max_versions
                                                             {
                                                                 chip(
                                                                     ui,
@@ -1373,7 +1615,11 @@ impl App {
                                                         ui.add_space(4.0);
                                                         let size_text = match file.size {
                                                             Some(size) => util::human_size(size),
-                                                            None => crate::lang::tr(&self.config, "no_size").to_string(),
+                                                            None => crate::lang::tr(
+                                                                &self.config,
+                                                                "no_size",
+                                                            )
+                                                            .to_string(),
                                                         };
                                                         let downloads_text = if file.downloads > 0 {
                                                             format!(
@@ -1381,7 +1627,11 @@ impl App {
                                                                 util::human_count(file.downloads)
                                                             )
                                                         } else {
-                                                            crate::lang::tr(&self.config, "no_downloads").to_string()
+                                                            crate::lang::tr(
+                                                                &self.config,
+                                                                "no_downloads",
+                                                            )
+                                                            .to_string()
                                                         };
                                                         ui.label(
                                                             RichText::new(format!(
@@ -1406,39 +1656,60 @@ impl App {
                                                                         .color(p.muted),
                                                                 );
                                                                 ui.label(
-                                                                    RichText::new(crate::lang::tr(&self.config, "downloading_status"))
-                                                                        .size(12.5)
-                                                                        .color(p.muted),
+                                                                    RichText::new(crate::lang::tr(
+                                                                        &self.config,
+                                                                        "downloading_status",
+                                                                    ))
+                                                                    .size(12.5)
+                                                                    .color(p.muted),
                                                                 );
                                                             });
                                                         } else if file.url.is_some() {
                                                             let label = if is_downloaded {
-                                                                crate::lang::tr_code(&lang, "download_again")
+                                                                crate::lang::tr_code(
+                                                                    &lang,
+                                                                    "download_again",
+                                                                )
                                                             } else {
-                                                                crate::lang::tr_code(&lang, "download")
+                                                                crate::lang::tr_code(
+                                                                    &lang, "download",
+                                                                )
                                                             };
                                                             let clicked = if is_downloaded {
-                                                                ghost_button(ui, &p, label).clicked()
+                                                                ghost_button(ui, &p, label)
+                                                                    .clicked()
                                                             } else {
-                                                                primary_button(ui, &p, label).clicked()
+                                                                primary_button(ui, &p, label)
+                                                                    .clicked()
                                                             };
                                                             if clicked {
                                                                 want_download = true;
                                                             }
                                                         } else {
-                                                            if ghost_button(ui, &p, crate::lang::tr_code(&lang, "open_page"))
-                                                                .on_hover_text(
-                                                                    crate::lang::tr_code(&lang, "open_page_restricted"),
-                                                                )
-                                                                .clicked()
+                                                            if ghost_button(
+                                                                ui,
+                                                                &p,
+                                                                crate::lang::tr_code(
+                                                                    &lang,
+                                                                    "open_page",
+                                                                ),
+                                                            )
+                                                            .on_hover_text(crate::lang::tr_code(
+                                                                &lang,
+                                                                "open_page_restricted",
+                                                            ))
+                                                            .clicked()
                                                             {
                                                                 want_open_page = true;
                                                             }
                                                             ui.add_space(4.0);
                                                             ui.label(
-                                                                RichText::new(crate::lang::tr(&self.config, "only_on_site"))
-                                                                    .size(11.0)
-                                                                    .color(p.faint),
+                                                                RichText::new(crate::lang::tr(
+                                                                    &self.config,
+                                                                    "only_on_site",
+                                                                ))
+                                                                .size(11.0)
+                                                                .color(p.faint),
                                                             );
                                                         }
                                                     },
@@ -1448,7 +1719,12 @@ impl App {
 
                                     if want_download {
                                         if let Some(url) = &file.url {
-                                            download = Some((file.filename.clone(), url.clone(), file.hashes.clone(), file.dependencies.clone()));
+                                            download = Some((
+                                                file.filename.clone(),
+                                                url.clone(),
+                                                file.hashes.clone(),
+                                                file.dependencies.clone(),
+                                            ));
                                         }
                                     }
                                     if want_open_page {
@@ -1464,11 +1740,19 @@ impl App {
                 ui.separator();
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
-                    let download_dir = util::display_path(&self.config.resolved_download_dir_for(self.config.content_type));
+                    let download_dir = util::display_path(
+                        &self
+                            .config
+                            .resolved_download_dir_for(self.config.content_type),
+                    );
                     ui.label(
-                        RichText::new(format!("{}: {}", crate::lang::tr(&self.config, "files_saved_in"), download_dir))
-                            .size(11.5)
-                            .color(p.faint),
+                        RichText::new(format!(
+                            "{}: {}",
+                            crate::lang::tr(&self.config, "files_saved_in"),
+                            download_dir
+                        ))
+                        .size(11.5)
+                        .color(p.faint),
                     );
                     if self_cf_restricted_hint(&modal) {
                         ui.label(
@@ -1508,22 +1792,45 @@ impl App {
                 .as_ref()
                 .and_then(|m| {
                     if let FilesState::Ready(files) = &m.state {
-                        files.iter().find(|f| f.filename == filename).map(|f| f.size)
+                        files
+                            .iter()
+                            .find(|f| f.filename == filename)
+                            .map(|f| f.size)
                     } else {
                         None
                     }
                 })
                 .flatten();
-            let is_large = file_size.map(|s| s > api::MAX_DOWNLOAD_BYTES).unwrap_or(false);
+            let is_large = file_size
+                .map(|s| s > api::MAX_DOWNLOAD_BYTES)
+                .unwrap_or(false);
             if is_large && !self.config.allow_large_files {
-                self.pending_large_download = Some((filename, url, hashes, deps, restrict_version.clone(), restrict_loader));
+                self.pending_large_download = Some((
+                    filename,
+                    url,
+                    hashes,
+                    deps,
+                    restrict_version.clone(),
+                    restrict_loader,
+                ));
             } else {
-                self.start_download(ctx, filename, url, hashes, deps, restrict_version, restrict_loader);
+                self.start_download(
+                    ctx,
+                    filename,
+                    url,
+                    hashes,
+                    deps,
+                    restrict_version,
+                    restrict_loader,
+                );
             }
         }
         if let Some(url) = open_url {
             if !util::open_url(&url) {
-                self.toast(ToastKind::Error, crate::lang::tr(&self.config, "failed_open_browser").to_string());
+                self.toast(
+                    ToastKind::Error,
+                    crate::lang::tr(&self.config, "failed_open_browser").to_string(),
+                );
             }
         }
         if open_settings {
@@ -1536,7 +1843,9 @@ impl App {
     // -----------------------------------------------------------------------
 
     fn large_file_modal_ui(&mut self, ctx: &Context) {
-        let Some((filename, url, hashes, deps, version, loader)) = self.pending_large_download.clone() else {
+        let Some((filename, url, hashes, deps, version, loader)) =
+            self.pending_large_download.clone()
+        else {
             return;
         };
         let p = self.palette;
@@ -1552,7 +1861,12 @@ impl App {
                 ui.set_width(460.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(crate::lang::tr(&self.config, "large_file")).size(19.0).strong().color(p.text));
+                    ui.label(
+                        RichText::new(crate::lang::tr(&self.config, "large_file"))
+                            .size(19.0)
+                            .strong()
+                            .color(p.text),
+                    );
                     rtl_row(ui, |ui| {
                         if ghost_button(ui, &p, crate::lang::tr(&self.config, "close")).clicked() {
                             cancel = true;
@@ -1562,15 +1876,20 @@ impl App {
                 ui.add_space(10.0);
 
                 ui.label(
-                    RichText::new(crate::lang::tr_code(&lang, "large_file_question").replace("{filename}", &filename))
-                        .size(14.0)
-                        .color(p.text),
+                    RichText::new(
+                        crate::lang::tr_code(&lang, "large_file_question")
+                            .replace("{filename}", &filename),
+                    )
+                    .size(14.0)
+                    .color(p.text),
                 );
                 ui.add_space(12.0);
 
                 ui.checkbox(
                     &mut always_allow,
-                    RichText::new(crate::lang::tr(&self.config, "always_allow_large")).size(12.5).color(p.muted),
+                    RichText::new(crate::lang::tr(&self.config, "always_allow_large"))
+                        .size(12.5)
+                        .color(p.muted),
                 );
                 ui.add_space(12.0);
 
@@ -1624,7 +1943,12 @@ impl App {
                 ui.set_width(460.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(crate::lang::tr(&self.config, "profiles_title")).size(19.0).strong().color(p.text));
+                    ui.label(
+                        RichText::new(crate::lang::tr(&self.config, "profiles_title"))
+                            .size(19.0)
+                            .strong()
+                            .color(p.text),
+                    );
                     rtl_row(ui, |ui| {
                         if ghost_button(ui, &p, crate::lang::tr(&self.config, "close")).clicked() {
                             close = true;
@@ -1634,7 +1958,11 @@ impl App {
                 ui.add_space(10.0);
 
                 // Сохранить текущие избранные как профиль.
-                ui.label(RichText::new(crate::lang::tr(&self.config, "save_current_favs")).size(13.0).color(p.text));
+                ui.label(
+                    RichText::new(crate::lang::tr(&self.config, "save_current_favs"))
+                        .size(13.0)
+                        .color(p.text),
+                );
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_sized(
@@ -1643,7 +1971,9 @@ impl App {
                             .hint_text(crate::lang::tr(&self.config, "profile_name"))
                             .margin(Margin::symmetric(8, 6)),
                     );
-                    if primary_button(ui, &p, crate::lang::tr(&self.config, "save")).clicked() && !new_profile_name.trim().is_empty() {
+                    if primary_button(ui, &p, crate::lang::tr(&self.config, "save")).clicked()
+                        && !new_profile_name.trim().is_empty()
+                    {
                         save_current = true;
                     }
                 });
@@ -1654,7 +1984,11 @@ impl App {
                 if self.config.profiles.is_empty() {
                     ui.vertical_centered(|ui| {
                         ui.add_space(20.0);
-                        ui.label(RichText::new(crate::lang::tr(&self.config, "no_profiles")).size(13.0).color(p.muted));
+                        ui.label(
+                            RichText::new(crate::lang::tr(&self.config, "no_profiles"))
+                                .size(13.0)
+                                .color(p.muted),
+                        );
                         ui.add_space(20.0);
                     });
                 } else {
@@ -1667,9 +2001,19 @@ impl App {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
                                     ui.label(RichText::new(name).size(14.0).strong().color(p.text));
-                                    ui.label(RichText::new(format!("({} модов)", mods.len())).size(11.5).color(p.faint));
+                                    ui.label(
+                                        RichText::new(format!("({} модов)", mods.len()))
+                                            .size(11.5)
+                                            .color(p.faint),
+                                    );
                                     rtl_row(ui, |ui| {
-                                        if ghost_button(ui, &p, crate::lang::tr(&self.config, "delete")).clicked() {
+                                        if ghost_button(
+                                            ui,
+                                            &p,
+                                            crate::lang::tr(&self.config, "delete"),
+                                        )
+                                        .clicked()
+                                        {
                                             delete_idx = Some(idx);
                                         }
                                     });
@@ -1690,16 +2034,24 @@ impl App {
         if save_current {
             let name = new_profile_name.trim().to_string();
             if !name.is_empty() {
-                self.config.profiles.push((name, self.config.favorites.clone()));
+                self.config
+                    .profiles
+                    .push((name, self.config.favorites.clone()));
                 self.persist();
-                self.toast(ToastKind::Success, crate::lang::tr(&self.config, "profile_saved"));
+                self.toast(
+                    ToastKind::Success,
+                    crate::lang::tr(&self.config, "profile_saved"),
+                );
             }
         }
         if let Some(idx) = delete_idx {
             if idx < self.config.profiles.len() {
                 self.config.profiles.remove(idx);
                 self.persist();
-                self.toast(ToastKind::Success, crate::lang::tr(&self.config, "profile_deleted"));
+                self.toast(
+                    ToastKind::Success,
+                    crate::lang::tr(&self.config, "profile_deleted"),
+                );
             }
         }
         if close {
@@ -1727,7 +2079,12 @@ impl App {
                 ui.set_width(520.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(crate::lang::tr(&self.config, "installed_mods")).size(19.0).strong().color(p.text));
+                    ui.label(
+                        RichText::new(crate::lang::tr(&self.config, "installed_mods"))
+                            .size(19.0)
+                            .strong()
+                            .color(p.text),
+                    );
                     rtl_row(ui, |ui| {
                         if ghost_button(ui, &p, crate::lang::tr(&self.config, "close")).clicked() {
                             close = true;
@@ -1736,9 +2093,13 @@ impl App {
                 });
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(format!("{}: {}", crate::lang::tr(&self.config, "folder"), util::display_path(&dir)))
-                        .size(12.0)
-                        .color(p.faint),
+                    RichText::new(format!(
+                        "{}: {}",
+                        crate::lang::tr(&self.config, "folder"),
+                        util::display_path(&dir)
+                    ))
+                    .size(12.0)
+                    .color(p.faint),
                 );
                 ui.add_space(8.0);
                 ui.separator();
@@ -1772,9 +2133,7 @@ impl App {
                                     .inner_margin(Margin::symmetric(10, 6))
                                     .show(ui, |ui| {
                                         ui.set_width(ui.available_width());
-                                        ui.label(
-                                            RichText::new(name).size(13.0).color(p.text),
-                                        );
+                                        ui.label(RichText::new(name).size(13.0).color(p.text));
                                     });
                                 ui.add_space(4.0);
                             }
@@ -1783,7 +2142,8 @@ impl App {
 
                 ui.add_space(6.0);
                 rtl_row(ui, |ui| {
-                    if ghost_button(ui, &p, crate::lang::tr(&self.config, "open_folder")).clicked() {
+                    if ghost_button(ui, &p, crate::lang::tr(&self.config, "open_folder")).clicked()
+                    {
                         let _ = util::open_url(&format!("file://{}", dir.display()));
                     }
                 });
@@ -1821,7 +2181,12 @@ impl App {
                 ui.set_width(520.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(crate::lang::tr(&self.config, "settings_title")).size(19.0).strong().color(p.text));
+                    ui.label(
+                        RichText::new(crate::lang::tr(&self.config, "settings_title"))
+                            .size(19.0)
+                            .strong()
+                            .color(p.text),
+                    );
                     rtl_row(ui, |ui| {
                         if ghost_button(ui, &p, crate::lang::tr(&self.config, "close")).clicked() {
                             cancel = true;
@@ -1834,143 +2199,197 @@ impl App {
                     .id_salt("settings_scroll")
                     .max_height(400.0)
                     .show(ui, |ui| {
-                // Папка загрузок
-                ui.label(RichText::new(crate::lang::tr(&self.config, "download_dir")).size(13.0).color(p.text));
-                ui.add_space(2.0);
-                let width = ui.available_width();
-                ui.add_sized(
-                    [width, 34.0],
-                    TextEdit::singleline(&mut self.settings_draft.download_dir)
-                        .hint_text("~/mods")
-                        .margin(Margin::symmetric(10, 7)),
-                );
-                ui.add_space(2.0);
-                ui.add(
-                    Label::new(
-                        RichText::new(
-                            crate::lang::tr(&self.config, "tilde_hint"),
-                        )
-                        .size(11.5)
-                        .color(p.faint),
-                    )
-                    .wrap(),
-                );
+                        // Папка загрузок
+                        ui.label(
+                            RichText::new(crate::lang::tr(&self.config, "download_dir"))
+                                .size(13.0)
+                                .color(p.text),
+                        );
+                        ui.add_space(2.0);
+                        let width = ui.available_width();
+                        ui.add_sized(
+                            [width, 34.0],
+                            TextEdit::singleline(&mut self.settings_draft.download_dir)
+                                .hint_text("~/mods")
+                                .margin(Margin::symmetric(10, 7)),
+                        );
+                        ui.add_space(2.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(crate::lang::tr(&self.config, "tilde_hint"))
+                                    .size(11.5)
+                                    .color(p.faint),
+                            )
+                            .wrap(),
+                        );
 
-                ui.add_space(10.0);
-                ui.label(RichText::new(crate::lang::tr(&self.config, "other_folders")).size(12.5).color(p.muted));
-                ui.add_space(2.0);
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(crate::lang::tr(&self.config, "other_folders"))
+                                .size(12.5)
+                                .color(p.muted),
+                        );
+                        ui.add_space(2.0);
 
-                let labels = [
-                    (crate::lang::tr(&self.config, "resource_packs"), &mut self.settings_draft.download_dir_resourcepacks, "~/resourcepacks"),
-                    (crate::lang::tr(&self.config, "shaders"), &mut self.settings_draft.download_dir_shaders, "~/shaders"),
-                    (crate::lang::tr(&self.config, "datapacks"), &mut self.settings_draft.download_dir_datapacks, "~/datapacks"),
-                ];
-                for (label, field, hint) in labels {
-                    ui.label(RichText::new(label).size(12.0).color(p.text));
-                    ui.add_space(2.0);
-                    let w = ui.available_width();
-                    ui.add_sized(
-                        [w, 30.0],
-                        TextEdit::singleline(field)
-                            .hint_text(hint)
-                            .margin(Margin::symmetric(10, 6)),
-                    );
-                    ui.add_space(4.0);
-                }
+                        let labels = [
+                            (
+                                crate::lang::tr(&self.config, "resource_packs"),
+                                &mut self.settings_draft.download_dir_resourcepacks,
+                                "~/resourcepacks",
+                            ),
+                            (
+                                crate::lang::tr(&self.config, "shaders"),
+                                &mut self.settings_draft.download_dir_shaders,
+                                "~/shaders",
+                            ),
+                            (
+                                crate::lang::tr(&self.config, "datapacks"),
+                                &mut self.settings_draft.download_dir_datapacks,
+                                "~/datapacks",
+                            ),
+                        ];
+                        for (label, field, hint) in labels {
+                            ui.label(RichText::new(label).size(12.0).color(p.text));
+                            ui.add_space(2.0);
+                            let w = ui.available_width();
+                            ui.add_sized(
+                                [w, 30.0],
+                                TextEdit::singleline(field)
+                                    .hint_text(hint)
+                                    .margin(Margin::symmetric(10, 6)),
+                            );
+                            ui.add_space(4.0);
+                        }
 
-                ui.add_space(10.0);
+                        ui.add_space(10.0);
 
-                // Ключ CurseForge
-                ui.label(RichText::new(crate::lang::tr(&self.config, "cf_key")).size(13.0).color(p.text));
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    let gap = ui.spacing().item_spacing.x;
-                    let edit_w = (ui.available_width() - 84.0 - gap).max(120.0);
-                    ui.add_sized(
-                        [edit_w, 34.0],
-                        TextEdit::singleline(&mut self.settings_draft.curseforge_api_key)
-                            .password(!self.key_visible)
-                            .hint_text(crate::lang::tr(&self.config, "cf_key_hint2"))
-                            .margin(Margin::symmetric(10, 7)),
-                    );
-                    let toggle_label = if self.key_visible { crate::lang::tr(&self.config, "key_hidden") } else { crate::lang::tr(&self.config, "show") };
-                    if ghost_button(ui, &p, toggle_label).clicked() {
-                        self.key_visible = !self.key_visible;
-                    }
-                });
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(crate::lang::tr(&self.config, "cf_key_hint"))
-                            .size(11.5)
-                            .color(p.faint),
-                    );
-                    if ghost_button(ui, &p, "console.curseforge.com")
-                        .on_hover_text(crate::lang::tr(&self.config, "open_cf_key_page"))
-                        .clicked()
-                    {
-                        open_key_page = true;
-                    }
-                });
-                ui.add_space(2.0);
-                ui.add(
-                    Label::new(
-                        RichText::new(
-                            crate::lang::tr_code(&lang, "cf_key_storage").replace("{}", &util::display_path(&config_path()))
-                        )
-                        .size(11.5)
-                        .color(p.faint),
-                    )
-                    .wrap(),
-                );
+                        // Ключ CurseForge
+                        ui.label(
+                            RichText::new(crate::lang::tr(&self.config, "cf_key"))
+                                .size(13.0)
+                                .color(p.text),
+                        );
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            let gap = ui.spacing().item_spacing.x;
+                            let edit_w = (ui.available_width() - 84.0 - gap).max(120.0);
+                            ui.add_sized(
+                                [edit_w, 34.0],
+                                TextEdit::singleline(&mut self.settings_draft.curseforge_api_key)
+                                    .password(!self.key_visible)
+                                    .hint_text(crate::lang::tr(&self.config, "cf_key_hint2"))
+                                    .margin(Margin::symmetric(10, 7)),
+                            );
+                            let toggle_label = if self.key_visible {
+                                crate::lang::tr(&self.config, "key_hidden")
+                            } else {
+                                crate::lang::tr(&self.config, "show")
+                            };
+                            if ghost_button(ui, &p, toggle_label).clicked() {
+                                self.key_visible = !self.key_visible;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(crate::lang::tr(&self.config, "cf_key_hint"))
+                                    .size(11.5)
+                                    .color(p.faint),
+                            );
+                            if ghost_button(ui, &p, "console.curseforge.com")
+                                .on_hover_text(crate::lang::tr(&self.config, "open_cf_key_page"))
+                                .clicked()
+                            {
+                                open_key_page = true;
+                            }
+                        });
+                        ui.add_space(2.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    crate::lang::tr_code(&lang, "cf_key_storage")
+                                        .replace("{}", &util::display_path(&config_path())),
+                                )
+                                .size(11.5)
+                                .color(p.faint),
+                            )
+                            .wrap(),
+                        );
 
-                ui.add_space(10.0);
-                ui.separator();
-                ui.add_space(6.0);
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(6.0);
 
-                ui.checkbox(
-                    &mut self.settings_draft.allow_large_files,
-                    RichText::new(crate::lang::tr(&self.config, "allow_large"))
-                        .size(12.5)
-                        .color(p.muted),
-                );
+                        ui.checkbox(
+                            &mut self.settings_draft.allow_large_files,
+                            RichText::new(crate::lang::tr(&self.config, "allow_large"))
+                                .size(12.5)
+                                .color(p.muted),
+                        );
 
-                ui.add_space(6.0);
-                ui.label(RichText::new(crate::lang::tr(&self.config, "theme")).size(13.0).color(p.text));
-                ui.add_space(2.0);
-                let mut dark = self.settings_draft.dark;
-                ComboBox::from_id_salt("theme_combo")
-                    .width(160.0)
-                    .selected_text(if dark { crate::lang::tr(&self.config, "dark") } else { crate::lang::tr(&self.config, "light") })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut dark, true, crate::lang::tr(&self.config, "dark"));
-                        ui.selectable_value(&mut dark, false, crate::lang::tr(&self.config, "light"));
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(crate::lang::tr(&self.config, "theme"))
+                                .size(13.0)
+                                .color(p.text),
+                        );
+                        ui.add_space(2.0);
+                        let mut dark = self.settings_draft.dark;
+                        ComboBox::from_id_salt("theme_combo")
+                            .width(160.0)
+                            .selected_text(if dark {
+                                crate::lang::tr(&self.config, "dark")
+                            } else {
+                                crate::lang::tr(&self.config, "light")
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut dark,
+                                    true,
+                                    crate::lang::tr(&self.config, "dark"),
+                                );
+                                ui.selectable_value(
+                                    &mut dark,
+                                    false,
+                                    crate::lang::tr(&self.config, "light"),
+                                );
+                            });
+                        if dark != self.settings_draft.dark {
+                            self.settings_draft.dark = dark;
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(crate::lang::tr(&self.config, "language"))
+                                .size(13.0)
+                                .color(p.text),
+                        );
+                        ui.add_space(2.0);
+                        let mut lang_code = self.settings_draft.language.clone();
+                        ComboBox::from_id_salt("lang_combo")
+                            .width(160.0)
+                            .selected_text(if lang_code == "en" {
+                                "English"
+                            } else {
+                                crate::lang::tr(&self.config, "russian")
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(
+                                    &mut lang_code,
+                                    "ru".to_string(),
+                                    crate::lang::tr(&self.config, "russian"),
+                                );
+                                ui.selectable_value(&mut lang_code, "en".to_string(), "English");
+                            });
+                        if lang_code != self.settings_draft.language {
+                            self.settings_draft.language = lang_code;
+                        }
+
+                        if let Some(err) = &self.settings_error {
+                            ui.add_space(8.0);
+                            ui.label(RichText::new(err).size(12.5).color(p.danger));
+                        }
                     });
-                if dark != self.settings_draft.dark {
-                    self.settings_draft.dark = dark;
-                }
-
-                ui.add_space(6.0);
-                ui.label(RichText::new(crate::lang::tr(&self.config, "language")).size(13.0).color(p.text));
-                ui.add_space(2.0);
-                let mut lang_code = self.settings_draft.language.clone();
-                ComboBox::from_id_salt("lang_combo")
-                    .width(160.0)
-                    .selected_text(if lang_code == "en" { "English" } else { crate::lang::tr(&self.config, "russian") })
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut lang_code, "ru".to_string(), crate::lang::tr(&self.config, "russian"));
-                        ui.selectable_value(&mut lang_code, "en".to_string(), "English");
-                    });
-                if lang_code != self.settings_draft.language {
-                    self.settings_draft.language = lang_code;
-                }
-
-                if let Some(err) = &self.settings_error {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(err).size(12.5).color(p.danger));
-                }
-
-                });
                 ui.add_space(16.0);
                 ui.separator();
                 ui.add_space(6.0);
@@ -1991,7 +2410,10 @@ impl App {
             cancel = true;
         }
         if open_key_page && !util::open_url("https://console.curseforge.com/") {
-            self.toast(ToastKind::Error, crate::lang::tr(&self.config, "failed_open_browser").to_string());
+            self.toast(
+                ToastKind::Error,
+                crate::lang::tr(&self.config, "failed_open_browser").to_string(),
+            );
         }
         if apply {
             self.apply_settings(ctx);
@@ -2013,7 +2435,11 @@ impl App {
             let dir_text = format!(
                 "{}: {}",
                 crate::lang::tr(&self.config, "folder"),
-                util::display_path(&self.config.resolved_download_dir_for(self.config.content_type))
+                util::display_path(
+                    &self
+                        .config
+                        .resolved_download_dir_for(self.config.content_type)
+                )
             );
             if ui
                 .add(Button::new(RichText::new(dir_text).size(12.0).color(p.muted)).frame(false))
@@ -2036,20 +2462,50 @@ impl App {
                                 util::human_size(dl.downloaded),
                                 util::human_size(dl.total)
                             );
-                            ui.label(RichText::new(format!("{}: {name} ({pct}%)", crate::lang::tr(&self.config, "downloading"))).size(12.0).color(p.text));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {name} ({pct}%)",
+                                    crate::lang::tr(&self.config, "downloading")
+                                ))
+                                .size(12.0)
+                                .color(p.text),
+                            );
                             ui.label(RichText::new(size_text).size(11.0).color(p.faint));
                         } else {
-                            ui.label(RichText::new(format!("{}: {name}", crate::lang::tr(&self.config, "downloading"))).size(12.0).color(p.text));
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {name}",
+                                    crate::lang::tr(&self.config, "downloading")
+                                ))
+                                .size(12.0)
+                                .color(p.text),
+                            );
                         }
                     } else {
-                        ui.label(RichText::new(format!("{}: {}", crate::lang::tr(&self.config, "downloading"), self.active_downloads.len())).size(12.0).color(p.text));
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {}",
+                                crate::lang::tr(&self.config, "downloading"),
+                                self.active_downloads.len()
+                            ))
+                            .size(12.0)
+                            .color(p.text),
+                        );
                     }
                 } else if self.loading_search {
                     ui.add(Spinner::new().size(13.0).color(p.muted));
-                    ui.label(RichText::new(crate::lang::tr(&self.config, "searching")).size(12.0).color(p.muted));
+                    ui.label(
+                        RichText::new(crate::lang::tr(&self.config, "searching"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
                 } else if self.loading_more {
                     ui.add(Spinner::new().size(13.0).color(p.muted));
-                    ui.label(RichText::new(crate::lang::tr(&self.config, "loading_more")).size(12.0).color(p.muted));
+                    ui.label(
+                        RichText::new(crate::lang::tr(&self.config, "loading_more"))
+                            .size(12.0)
+                            .color(p.muted),
+                    );
                 }
             });
         });
@@ -2061,7 +2517,8 @@ impl App {
             if !opened {
                 self.toast(
                     ToastKind::Error,
-                    crate::lang::tr_code(&lang, "failed_open_folder").replace("{}", &dir.display().to_string()),
+                    crate::lang::tr_code(&lang, "failed_open_folder")
+                        .replace("{}", &dir.display().to_string()),
                 );
             }
         }
@@ -2399,7 +2856,15 @@ impl App {
                         });
                     if let Some((filename, url)) = file {
                         eprintln!("autoshot: downloading {filename}");
-                        self.start_download(ctx, filename, url, vec![], vec![], String::new(), Loader::Any);
+                        self.start_download(
+                            ctx,
+                            filename,
+                            url,
+                            vec![],
+                            vec![],
+                            String::new(),
+                            Loader::Any,
+                        );
                         shot.stage = 2;
                         shot.wait = ShotWait::DownloadDone;
                         shot.ready_since = None;
@@ -2656,7 +3121,13 @@ fn category_label(raw: &str) -> String {
 }
 
 /// Карточка мода в списке результатов.
-fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool, config: &Config) -> Option<CardAction> {
+fn mod_card(
+    ui: &mut Ui,
+    p: &Palette,
+    item: &ModSummary,
+    is_favorite: bool,
+    config: &Config,
+) -> Option<CardAction> {
     let mut action = None;
     Frame::new()
         .fill(p.panel)
@@ -2686,9 +3157,13 @@ fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool, conf
                             if !item.author.is_empty() {
                                 ui.add(
                                     Label::new(
-                                        RichText::new(format!("{} {}", crate::lang::tr_code(&config.language, "from_author"), item.author))
-                                            .size(12.5)
-                                            .color(p.muted),
+                                        RichText::new(format!(
+                                            "{} {}",
+                                            crate::lang::tr_code(&config.language, "from_author"),
+                                            item.author
+                                        ))
+                                        .size(12.5)
+                                        .color(p.muted),
                                     )
                                     .truncate(),
                                 );
@@ -2714,7 +3189,10 @@ fn mod_card(ui: &mut Ui, p: &Palette, item: &ModSummary, is_favorite: bool, conf
                         )
                         .on_hover_text(format!("{} загрузок", item.downloads));
                         // Star button for favorites
-                        if ui.add(Button::new(if is_favorite { "★" } else { "☆" }).frame(false)).clicked() {
+                        if ui
+                            .add(Button::new(if is_favorite { "★" } else { "☆" }).frame(false))
+                            .clicked()
+                        {
                             action = Some(CardAction::ToggleFavorite);
                         }
                     },

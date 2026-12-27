@@ -612,9 +612,16 @@ pub fn check_latest_version() -> Option<String> {
         .timeout_read(Duration::from_secs(15))
         .user_agent(USER_AGENT)
         .build();
-    let response = agent.get(url).set("Accept", "application/json").call().ok()?;
+    let response = agent
+        .get(url)
+        .set("Accept", "application/json")
+        .call()
+        .ok()?;
     let value: Value = response.into_json().ok()?;
-    value.get("tag_name").and_then(Value::as_str).map(|s| s.trim_start_matches('v').to_string())
+    value
+        .get("tag_name")
+        .and_then(Value::as_str)
+        .map(|s| s.trim_start_matches('v').to_string())
 }
 
 /// Percent-encoding для значений query-параметров (RFC 3986 unreserved).

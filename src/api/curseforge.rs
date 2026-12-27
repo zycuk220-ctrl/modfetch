@@ -6,9 +6,9 @@ use serde_json::Value;
 
 #[allow(unused_imports)]
 use super::{
-    build_url, http_json, str_field, string_array, ContentType, Dependency, DependencyType, FileHash,
-    HashAlgo, HttpError, Loader, ModFile, ModSummary, ReleaseType, SearchPage, SearchQuery, Sort,
-    Source,
+    build_url, http_json, str_field, string_array, ContentType, Dependency, DependencyType,
+    FileHash, HashAlgo, HttpError, Loader, ModFile, ModSummary, ReleaseType, SearchPage,
+    SearchQuery, Sort, Source,
 };
 
 const BASE: &str = "https://api.curseforge.com/v1";
