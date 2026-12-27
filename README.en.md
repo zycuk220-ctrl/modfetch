@@ -160,17 +160,6 @@ MODFETCH_SHOT=/tmp/search.png MODFETCH_SHOT_SCENARIO=search cargo run --features
 
 Scenarios: `search`, `files`, `files_all`, `files_empty`, `files_restricted`, `toast`, `settings`, `empty`, `cf`, `more`. You can also set `MODFETCH_SHOT_QUERY`, `MODFETCH_SHOT_VERSION`, `MODFETCH_SHOT_LOADER`, `MODFETCH_SHOT_SORT`, `MODFETCH_SHOT_THEME` (`dark` / `light`).
 
-### Publishing
-
-- CI (`.github/workflows/ci.yml`) checks formatting, clippy and tests on every push and pull request.
-- Release (`.github/workflows/release.yml`) runs on a tag like `v0.3.0`: builds binaries for Linux x86_64, Windows x86_64, macOS aarch64 and x86_64 and attaches archives to a GitHub Release.
-- After creating the repository on GitHub, uncomment `repository` and `homepage` in `Cargo.toml`.
-
-```bash
-git tag v0.3.0
-git push origin v0.3.0
-```
-
 ## License
 
 [MIT](LICENSE) © Modfetch contributors
